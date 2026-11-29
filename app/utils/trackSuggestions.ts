@@ -18,12 +18,20 @@ export function filterByBpmReach(
 	targetBpm: number,
 	pitchRange: number
 ): Track[] {
-	return tracks.filter((track) => {
-		if (!track.bpm) return false
-		const minReachable = track.bpm * (1 - pitchRange / 100)
-		const maxReachable = track.bpm * (1 + pitchRange / 100)
-		return targetBpm >= minReachable && targetBpm <= maxReachable
-	})
+	return tracks.filter((track) =>
+		isWithinBpmReach(track, targetBpm, pitchRange)
+	)
+}
+
+function isWithinBpmReach(
+	track: Track,
+	targetBpm: number,
+	pitchRange: number
+): boolean {
+	if (!track.bpm) return false
+	const minReachable = track.bpm * (1 - pitchRange / 100)
+	const maxReachable = track.bpm * (1 + pitchRange / 100)
+	return targetBpm >= minReachable && targetBpm <= maxReachable
 }
 
 /**
@@ -64,20 +72,23 @@ export function calculatePitchAdjustment(
 	return (targetBpm / trackBpm - 1) * -1
 }
 
-/**
- * Scores a track for compatibility with the currently playing track.
- * Considers both harmonic compatibility (70% weight) and tempo closeness (30% weight).
- * Transition history (source track, then this track) only sets `historyBonus`,
- * a bounded ranking adjustment; it never changes `score`.
- */
-export function scoreTrack(
+type Compatibility = Pick<
+	ScoredTrack,
+	| 'score'
+	| 'scoreBasis'
+	| 'tempoScore'
+	| 'harmonyScore'
+	| 'pitchAdjustment'
+	| 'keyCombination'
+>
+
+function scoreCompatibility(
 	track: Track,
 	targetBpm: number | null,
 	targetKey: number | null,
 	sourceMode: number | null,
-	pitchRange: number,
-	transitionHistory: TransitionPairStats | null = null
-): ScoredTrack {
+	pitchRange: number
+): Compatibility {
 	let tempoScore: number | null = null
 	let harmonyScore: number | null = null
 	let pitchAdjustment: number | null = null
@@ -128,13 +139,32 @@ export function scoreTrack(
 					: null
 
 	return {
-		...track,
 		score,
 		scoreBasis,
 		tempoScore,
 		harmonyScore,
 		pitchAdjustment,
-		keyCombination,
+		keyCombination
+	}
+}
+
+/**
+ * Scores a track for compatibility with the currently playing track.
+ * Considers both harmonic compatibility (70% weight) and tempo closeness (30% weight).
+ * Transition history (source track, then this track) only sets `historyBonus`,
+ * a bounded ranking adjustment; it never changes `score`.
+ */
+export function scoreTrack(
+	track: Track,
+	targetBpm: number | null,
+	targetKey: number | null,
+	sourceMode: number | null,
+	pitchRange: number,
+	transitionHistory: TransitionPairStats | null = null
+): ScoredTrack {
+	return {
+		...track,
+		...scoreCompatibility(track, targetBpm, targetKey, sourceMode, pitchRange),
 		transitionHistory,
 		historyBonus: getTransitionHistoryBonus(transitionHistory)
 	}
@@ -183,26 +213,65 @@ export function getTrackSuggestions(
 		transitionHistory = null
 	} = options
 
-	let filtered = candidates
-
-	// Filter: BPM range (candidate must be reachable with pitch adjustment)
-	if (targetBpm) {
-		filtered = filterByBpmReach(filtered, targetBpm, pitchRange)
-	}
-
-	// Filter: Already played in session
-	filtered = filterAlreadyPlayed(filtered, playedIds)
-
-	// Filter: Same record as source
-	filtered = filtered.filter((track) => track.record_id !== sourceRecordId)
-
-	// Filter: Not the currently loaded track
-	filtered = filtered.filter((track) => track.id !== sourceTrackId)
-
-	// Score and sort. Look up the source track's history once per call.
+	// Look up the source track's history once per call.
 	const historyFromSource =
 		transitionHistory?.outgoing.get(sourceTrackId) ?? null
-	const scored = filtered.map((track) =>
+
+	// A limit that slice() would treat specially keeps the plain full sort.
+	if (!Number.isInteger(limit) || limit < 0) {
+		return sortAndLimit(
+			filterCandidates(candidates, options).map((track) =>
+				scoreTrack(
+					track,
+					targetBpm,
+					targetKey,
+					sourceMode,
+					pitchRange,
+					historyFromSource?.get(track.id) ?? null
+				)
+			),
+			limit
+		)
+	}
+	if (limit === 0) return []
+
+	// Keep only the best `limit` candidates while scanning, instead of scoring
+	// and sorting every reachable track. `best` stays sorted by rank,
+	// descending; a candidate goes after every kept candidate of equal rank,
+	// so the result matches a stable full sort followed by slice(0, limit).
+	const best: { track: Track; rank: number }[] = []
+	for (const track of candidates) {
+		if (targetBpm && !isWithinBpmReach(track, targetBpm, pitchRange)) continue
+		if (playedIds.has(track.id)) continue
+		if (track.record_id === sourceRecordId) continue
+		if (track.id === sourceTrackId) continue
+
+		const rank = getSuggestionRank({
+			score: scoreCompatibility(
+				track,
+				targetBpm,
+				targetKey,
+				sourceMode,
+				pitchRange
+			).score,
+			historyBonus: getTransitionHistoryBonus(
+				historyFromSource?.get(track.id) ?? null
+			)
+		})
+		if (best.length === limit && !(rank > best[limit - 1]!.rank)) continue
+
+		let low = 0
+		let high = best.length
+		while (low < high) {
+			const middle = (low + high) >>> 1
+			if (best[middle]!.rank >= rank) low = middle + 1
+			else high = middle
+		}
+		best.splice(low, 0, { track, rank })
+		if (best.length > limit) best.pop()
+	}
+
+	return best.map(({ track }) =>
 		scoreTrack(
 			track,
 			targetBpm,
@@ -212,8 +281,30 @@ export function getTrackSuggestions(
 			historyFromSource?.get(track.id) ?? null
 		)
 	)
+}
 
-	// Sort by compatibility plus the bounded history bonus, then limit results
+function filterCandidates(
+	candidates: Track[],
+	options: {
+		targetBpm: number | null
+		sourceRecordId: string
+		sourceTrackId: string
+		playedIds: Set<string>
+		pitchRange: number
+	}
+): Track[] {
+	const { targetBpm, sourceRecordId, sourceTrackId, playedIds, pitchRange } =
+		options
+	let filtered = candidates
+	if (targetBpm) {
+		filtered = filterByBpmReach(filtered, targetBpm, pitchRange)
+	}
+	return filterAlreadyPlayed(filtered, playedIds).filter(
+		(track) => track.record_id !== sourceRecordId && track.id !== sourceTrackId
+	)
+}
+
+function sortAndLimit(scored: ScoredTrack[], limit: number): ScoredTrack[] {
 	return scored
 		.sort((a, b) => getSuggestionRank(b) - getSuggestionRank(a))
 		.slice(0, limit)

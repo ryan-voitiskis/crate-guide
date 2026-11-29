@@ -672,3 +672,130 @@ describe('getTrackSuggestions with transition history', () => {
 		expect(result).toEqual([])
 	})
 })
+
+describe('getTrackSuggestions bounded selection', () => {
+	/** The original algorithm: filter, score every candidate, stable full sort, slice. */
+	function referenceSuggestions(
+		candidates: Track[],
+		options: Parameters<typeof getTrackSuggestions>[1]
+	) {
+		const { limit = 50, transitionHistory = null } = options
+		let filtered = candidates
+		if (options.targetBpm) {
+			filtered = filterByBpmReach(
+				filtered,
+				options.targetBpm,
+				options.pitchRange
+			)
+		}
+		filtered = filterAlreadyPlayed(filtered, options.playedIds).filter(
+			(track) =>
+				track.record_id !== options.sourceRecordId &&
+				track.id !== options.sourceTrackId
+		)
+		const fromSource =
+			transitionHistory?.outgoing.get(options.sourceTrackId) ?? null
+		return filtered
+			.map((track) =>
+				scoreTrack(
+					track,
+					options.targetBpm,
+					options.targetKey,
+					options.sourceMode,
+					options.pitchRange,
+					fromSource?.get(track.id) ?? null
+				)
+			)
+			.sort((a, b) => getSuggestionRank(b) - getSuggestionRank(a))
+			.slice(0, limit)
+	}
+
+	/** Small deterministic PRNG so failures reproduce. */
+	function createRandom(seed: number) {
+		let state = seed >>> 0
+		return () => {
+			state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0
+			return state / 2 ** 32
+		}
+	}
+
+	function pick<T>(random: () => number, values: readonly T[]): T {
+		return values[Math.floor(random() * values.length)]!
+	}
+
+	function createCase(seed: number) {
+		const random = createRandom(seed)
+		const size = Math.floor(random() * 160)
+		// Few distinct BPMs and keys force many exact score ties.
+		const candidates = Array.from({ length: size }, (_, index) =>
+			createTestTrack({
+				id: `t${index}`,
+				record_id: `r${Math.floor(index / 3)}`,
+				bpm: pick(random, [null, 0, 118, 120, 121.5, 124, 130, 150]),
+				key: pick(random, [null, 0, 3, 7, 9]),
+				mode: pick(random, [null, 0, 1])
+			})
+		)
+		const sourceTrackId = size > 0 ? `t${Math.floor(random() * size)}` : 'none'
+		const savedSets = Array.from({ length: Math.floor(random() * 30) }, () => ({
+			played_tracks: [sourceTrackId, pick(random, candidates)?.id ?? 'x'].map(
+				(trackId, position) => ({
+					track_id: trackId,
+					time_added: position,
+					adjusted_bpm: null,
+					transition_rating:
+						position === 0 ? null : pick(random, [null, 1, 2, 3, 4, 5])
+				})
+			)
+		}))
+		return {
+			candidates,
+			options: {
+				targetBpm: pick(random, [null, 0, 120, 126]),
+				targetKey: pick(random, [null, 0, 9]),
+				sourceMode: pick(random, [null, 0, 1]),
+				sourceRecordId: pick(random, ['r0', 'r4', 'missing']),
+				sourceTrackId,
+				playedIds: new Set(
+					candidates.filter(() => random() < 0.1).map((track) => track.id)
+				),
+				pitchRange: pick(random, [4, 8, 16]),
+				limit: pick(random, [undefined, 0, 1, 5, 50, 500, -3, 2.5]),
+				transitionHistory: pick(random, [
+					null,
+					buildTransitionHistoryIndex(savedSets)
+				])
+			}
+		}
+	}
+
+	it('returns exactly what a stable full sort and slice would', () => {
+		for (let seed = 1; seed <= 400; seed += 1) {
+			const { candidates, options } = createCase(seed)
+			expect(getTrackSuggestions(candidates, options), `seed ${seed}`).toEqual(
+				referenceSuggestions(candidates, options)
+			)
+		}
+	})
+
+	it('keeps input order among candidates of equal rank at the limit boundary', () => {
+		const candidates = Array.from({ length: 8 }, (_, index) =>
+			createTestTrack({ id: `tie-${index}`, record_id: `r${index}` })
+		)
+		const suggestions = getTrackSuggestions(candidates, {
+			targetBpm: 120,
+			targetKey: 0,
+			sourceMode: 0,
+			sourceRecordId: 'source-record',
+			sourceTrackId: 'source-track',
+			playedIds: new Set(),
+			pitchRange: 8,
+			limit: 3
+		})
+		expect(suggestions.map((track) => track.id)).toEqual([
+			'tie-0',
+			'tie-1',
+			'tie-2'
+		])
+	})
+})

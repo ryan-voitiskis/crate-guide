@@ -73,7 +73,36 @@ frame-interval sample as JSON before applying the assertions, so a maintainer
 can inspect the complete distribution on every run rather than relying only on
 this snapshot.
 
-The existing algorithm is therefore retained. Plan 055's optional animation
-frame coalescing and bounded top-50 selection are intentionally not implemented:
-the predeclared engineering STOP condition applies because the observed baseline
-is within budget.
+The existing algorithm was therefore retained at first: the predeclared
+engineering STOP condition applied because the observed baseline was within
+budget.
+
+## Bounded top-50 selection (November 2026)
+
+Plan 080 added saved-set transition history to suggestion ranking and a heavy
+history fixture to this benchmark (400 saved sets of 30 entries; the source
+track is followed by more than 100 different candidates). Recomputation then
+cost about 15% more, and on GitHub Actions runners the recomputation p95 ranged
+from 13.1 to 17.4 ms, so the 16.7 ms budget failed by chance.
+
+`getTrackSuggestions` now uses the stable bounded top-50 selection predeclared
+above. It filters and ranks candidates in one pass, keeps only the best `limit`
+in rank order (a candidate goes after every kept candidate of equal rank), and
+builds full suggestion objects only for those. Scores, filters, the limit,
+descending order and original order among ties are unchanged:
+
+- a unit test compares the result with the previous filter, full stable sort and
+  slice across 400 generated cases with many exact ties, history, unscored
+  candidates and unusual limits; and
+- the benchmark's deterministic checksum is identical before and after
+  (`20953.108` with the history fixture).
+
+| Run (Apple M5, CPU throttle 4) | Recomputation p95 |
+| ------------------------------ | ----------------: |
+| Before history (Plan 080)      |            3.8 ms |
+| With history, full sort        |        4.2–4.6 ms |
+| With history, bounded top-50   |        1.5–2.3 ms |
+
+Animation-frame coalescing remains unimplemented: it would reduce how often
+suggestions recompute, not how long each recomputation takes, and the bounded
+selection alone restores the budget's headroom.
