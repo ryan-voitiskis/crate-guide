@@ -14,13 +14,17 @@ import type {
 	ManualRecordWithTracksInput,
 	RecordUpdateInput
 } from '~~/shared/types/library'
-import { decodeLibraryRecordRow } from '../codecs/supabaseLibraryCodecs'
+import {
+	decodeLibraryRecordRow,
+	decodeLibraryTrackRow
+} from '../codecs/supabaseLibraryCodecs'
 import type { RecordsRepository, RepositoryOutcome } from '../contracts'
 import { validateExternalRecordWithTracksInput } from '../externalRecordImportValidation'
 import type {
 	CloudOperationLease,
 	CloudRepositoryState
 } from './cloudRepositoryState'
+import { fetchCloudTrackRows } from './cloudTracksRepository'
 
 type AdapterCoverContext = RecordCoverAccountContext & {
 	workspaceContext: CloudOperationLease['context']
@@ -203,6 +207,27 @@ export function createCloudRecordsRepository(
 		return { record: decoded.row, issues: decoded.issues }
 	}
 
+	async function readCreatedRecord(userId: string, recordId: string) {
+		const { data, error } = await dependencies.supabase
+			.from('records')
+			.select('*')
+			.eq('user_id', userId)
+			.eq('id', recordId)
+			.single()
+		if (error || !data || data.user_id !== userId || data.id !== recordId)
+			return null
+		return decodeLibraryRecordRow(data)
+	}
+
+	async function readCreatedTracks(userId: string, recordId: string) {
+		const rows = await fetchCloudTrackRows(state, userId, recordId)
+		if (
+			rows.some((row) => row.user_id !== userId || row.record_id !== recordId)
+		)
+			return null
+		return rows.map(decodeLibraryTrackRow)
+	}
+
 	const repository: RecordsRepository & { reset(): void } = {
 		async list(context) {
 			const captured = await state.capture(context)
@@ -369,7 +394,15 @@ export function createCloudRecordsRepository(
 				}
 			}
 
-			const committedRecord: LibraryRecord = {
+			// The RPC has committed. Only read this release, and retain either
+			// successful read if the other fails so the user needn't resubmit.
+			const [recordRead, tracksRead] = await Promise.allSettled([
+				readCreatedRecord(captured.userId, recordId),
+				trackPayloads.length ? readCreatedTracks(captured.userId, recordId) : []
+			])
+			const record = recordRead.status === 'fulfilled' ? recordRead.value : null
+			const tracks = tracksRead.status === 'fulfilled' ? tracksRead.value : null
+			const committedRecord: LibraryRecord = record?.row ?? {
 				id: recordId,
 				title: recordPayload.title,
 				artists: recordArtists,
@@ -383,9 +416,21 @@ export function createCloudRecordsRepository(
 				created_at: null,
 				updated_at: null
 			}
-			return state.complete(captured, committedRecord, {
-				mutated: true
-			})
+			return state.complete(
+				captured,
+				{
+					record: committedRecord,
+					tracks: tracks?.map((item) => item.row) ?? [],
+					refreshed: !!record && tracks?.length === trackPayloads.length
+				},
+				{
+					mutated: true,
+					issues: [
+						...(record?.issues ?? []),
+						...(tracks?.flatMap((item) => item.issues) ?? [])
+					]
+				}
+			)
 		},
 
 		async update(context, { id, updates, expectedUpdatedAt }) {

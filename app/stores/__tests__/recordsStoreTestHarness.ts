@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { resetRecordIdCounter } from 'test/mocks/fixtures/records'
 import { expect, vi } from 'vitest'
+import { useTracksStore } from '../tracksStore'
 
 let recordsStoreFactory:
 	(typeof import('../recordsStore'))['useRecordsStore'] | null = null
@@ -120,10 +121,6 @@ const mockSupabaseClient = {
 	}
 }
 
-const mockTracksStore = {
-	fetchAllTracks: vi.fn()
-}
-
 function createDeferred<T>() {
 	let resolve!: (value: T | PromiseLike<T>) => void
 	let reject!: (reason?: unknown) => void
@@ -188,7 +185,7 @@ vi.stubGlobal('useRuntimeConfig', () => ({
 		}
 	}
 }))
-vi.stubGlobal('useTracksStore', () => mockTracksStore)
+vi.stubGlobal('useTracksStore', useTracksStore)
 
 export async function resetRecordsStoreHarness(): Promise<void> {
 	if (!recordsStoreFactory) {
@@ -237,7 +234,6 @@ export async function resetRecordsStoreHarness(): Promise<void> {
 	mockProcessRecordCoverFile.mockResolvedValue(
 		new Blob(['processed-cover'], { type: 'image/webp' })
 	)
-	mockTracksStore.fetchAllTracks.mockResolvedValue(true)
 
 	mockUserStore.supaUser = { id: 'test-user-id' }
 	mockUserStore.resolveAuthenticatedUserId.mockImplementation(async () => {
@@ -274,7 +270,6 @@ export {
 	mockStorageBucket,
 	mockSupabaseClient,
 	mockToast,
-	mockTracksStore,
 	mockUserStore,
 	successfulRemovalResponse,
 	timeoutAwareNeverSettlingInvoke

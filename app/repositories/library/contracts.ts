@@ -20,7 +20,7 @@ import type {
 } from '~~/shared/types/library'
 import type {
 	TrackBatchUpdate,
-	TrackBatchUpdateOutcome
+	TrackBatchUpdateResult
 } from '~~/shared/types/trackUpdates'
 
 export type LibraryLocation = 'cloud' | 'browser' | 'demo'
@@ -96,7 +96,12 @@ export interface RecordsRepository {
 	createWithTracks(
 		context: WorkspaceOperationContext,
 		input: ManualRecordWithTracksInput
-	): RepositoryCommand<LibraryRecord>
+	): RepositoryCommand<{
+		record: LibraryRecord
+		tracks: LibraryTrack[]
+		/** The write committed even if some rows could not be read back. */
+		refreshed: boolean
+	}>
 	update(
 		context: WorkspaceOperationContext,
 		input: {
@@ -138,17 +143,11 @@ export interface TracksRepository {
 			expectedUpdatedAt?: string | null
 		}
 	): RepositoryCommand<LibraryTrack>
+	/** One bounded, duplicate-free chunk. Only a confirmed size rejection may be split. */
 	updateBatch(
 		context: WorkspaceOperationContext,
-		updates: readonly TrackBatchUpdate[],
-		options?: {
-			onProgress?: (
-				completed: number,
-				total: number,
-				result: TrackBatchUpdateOutcome['results'][number]
-			) => void
-		}
-	): RepositoryCommand<TrackBatchUpdateOutcome>
+		updates: readonly TrackBatchUpdate[]
+	): RepositoryCommand<TrackBatchUpdateResult[] | 'too-large'>
 	delete(
 		context: WorkspaceOperationContext,
 		input: { id: string }

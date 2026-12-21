@@ -70,6 +70,7 @@ function createQueryBuilder() {
 export function createSessionStoreHarness() {
 	const tracksStore = {
 		playableTracks: [] as ReturnType<typeof createMockTrack>[],
+		pendingTrackDeletes: new Set<string>(),
 		getTrackById: vi.fn()
 	}
 	const userStore = {

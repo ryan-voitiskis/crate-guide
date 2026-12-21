@@ -104,9 +104,7 @@ const ALLOWED_RUNTIME_MODULES = [
 	'app/repositories/library/browser/browserWorkspaceDrafts.ts',
 	'app/types/trackEnrichmentDraft.ts',
 	'app/utils/trackEnrichmentDraftCodec.ts',
-	'app/utils/trackEnrichmentDraftPrivacy.ts',
-	// Reached through the shared codecs' record decoders.
-	'app/utils/recordCover.ts'
+	'app/utils/trackEnrichmentDraftPrivacy.ts'
 ]
 
 describe('active device-draft dependency boundary', () => {

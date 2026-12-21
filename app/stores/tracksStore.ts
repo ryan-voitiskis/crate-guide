@@ -1,3 +1,4 @@
+import { readonly, shallowReactive } from 'vue'
 import { toast } from 'vue-sonner'
 import type { WorkspaceOperationContext } from '~/repositories/library/contracts'
 import { createEntityList, sortedInsertionIndex } from '~/utils/entityList'
@@ -6,7 +7,11 @@ import {
 	sortCreatedAtDescIdDesc
 } from '~/utils/supabaseOrdering'
 import { type DecodeIssue, reportDecodeIssues } from '~/utils/supabaseRows'
-import { TRACK_ENRICHMENT_BATCH_SIZE } from '~/utils/trackEnrichmentBatch'
+import {
+	TRACK_ENRICHMENT_BATCH_SIZE,
+	type TrackEnrichmentBatchRequestEntry,
+	createFailedTrackBatchResult
+} from '~/utils/trackEnrichmentBatch'
 import {
 	ensureWorkbenchRuntime,
 	getWorkbenchRuntime,
@@ -14,8 +19,6 @@ import {
 } from '~/utils/workbenchPinia'
 import type { LibraryTrack, TrackCreateInput } from '~~/shared/types/library'
 import type {
-	TrackBatchIssue,
-	TrackBatchIssueCode,
 	TrackBatchUpdate,
 	TrackBatchUpdateOutcome,
 	TrackBatchUpdateResult,
@@ -61,36 +64,8 @@ type OptimisticBatchMutation = {
 	operationRevision: number
 }
 
-type RepositoryTrackChunkResponse =
-	| {
-			kind: 'settled'
-			results: TrackBatchUpdateResult[]
-			decodeIssues: DecodeIssue[]
-			refreshRequired: boolean
-			stoppedByCapacity: boolean
-			stoppedByUnknown: boolean
-	  }
-	| { kind: 'capacity' }
-	| { kind: 'cancelled' }
-	| { kind: 'unknown'; error: unknown }
-
-const TRACK_BATCH_ISSUE_MESSAGES: Record<TrackBatchIssueCode, string> = {
-	account_replaced: 'Not attempted because the signed-in account changed.',
-	duplicate_track_id: 'The same track appeared more than once in this batch.',
-	invalid_audio_features: 'The enrichment evidence was rejected as invalid.',
-	invalid_item: 'The enrichment update was rejected as invalid.',
-	invalid_response: 'The saved track response could not be verified.',
-	not_found: 'The track is no longer in your collection.',
-	prior_chunk_unknown:
-		'Not attempted because an earlier batch could not be confirmed.',
-	receipt_capacity:
-		'Batch retry capacity is temporarily full. Review again after the 24-hour receipt window.',
-	request_unknown:
-		'The update could not be confirmed. Review the refreshed track before trying again.',
-	stale_revision:
-		'The track changed after review. Review it again before applying.',
-	update_rejected: 'The enrichment update was rejected.'
-}
+type TrackBatchStopReason =
+	'account_replaced' | 'receipt_capacity' | 'prior_chunk_unknown'
 
 export const useTracksStore = defineStore('tracks', () => {
 	const pinia = getWorkbenchStorePinia()
@@ -107,6 +82,11 @@ export const useTracksStore = defineStore('tracks', () => {
 	let activeFetchContext: FetchContext | null = null
 	let mutationRevision = 0
 	const trackMutationProvenance = new Map<string, TrackMutationProvenance>()
+	const manualTrackReadbacks = new Set<symbol>()
+	// Removing a record cascades to every track, including ones not yet visible
+	// in the store (in-flight creates, deletes and paginated reads).
+	const removedRecordIds = new Set<string>()
+	const pendingDeletes = shallowReactive(new Set<string>())
 	const trackOperationRevisions = new Map<string, number>()
 	const trackOperationQueues = new Map<string, Promise<void>>()
 	const mutationActivityCounts: Record<MutationActivity, number> = {
@@ -134,6 +114,10 @@ export const useTracksStore = defineStore('tracks', () => {
 		return (
 			context.generation === accountGeneration && runtime.isCurrent(context)
 		)
+	}
+
+	function isCurrentRecord(context: FetchContext, recordId: string): boolean {
+		return isCurrentAccountContext(context) && !removedRecordIds.has(recordId)
 	}
 
 	function captureContext(generation: number): FetchContext | null {
@@ -213,12 +197,7 @@ export const useTracksStore = defineStore('tracks', () => {
 		})
 	}
 
-	function upsertTrack(track: LibraryTrack): void {
-		const currentIndex = trackList.indexOf(track.id)
-		if (currentIndex !== -1) {
-			trackList.replaceAt(currentIndex, track)
-			return
-		}
+	function insertTrack(track: LibraryTrack): void {
 		trackList.insertAt(
 			sortedInsertionIndex(
 				trackList.current(),
@@ -227,6 +206,12 @@ export const useTracksStore = defineStore('tracks', () => {
 			),
 			track
 		)
+	}
+
+	function upsertTrack(track: LibraryTrack): void {
+		const currentIndex = trackList.indexOf(track.id)
+		if (currentIndex === -1) insertTrack(track)
+		else trackList.replaceAt(currentIndex, track)
 	}
 
 	/** Restores `original` only while the optimistic row is still current. */
@@ -249,6 +234,8 @@ export const useTracksStore = defineStore('tracks', () => {
 		fetchedTracks: LibraryTrack[]
 	): LibraryTrack[] {
 		const reconciled = new Map(fetchedTracks.map((track) => [track.id, track]))
+		const pendingCreates =
+			manualTrackReadbacks.size > 0 || mutationActivityCounts.create > 0
 
 		for (const [id, provenance] of trackMutationProvenance) {
 			if (
@@ -264,26 +251,21 @@ export const useTracksStore = defineStore('tracks', () => {
 				if (provenance.kind === 'delete') reconciled.delete(id)
 				else if (provenance.kind === 'update' || !reconciled.has(id)) {
 					reconciled.set(id, provenance.row)
-				} else {
-					trackMutationProvenance.delete(id)
 				}
-				continue
 			}
 
-			const fetchedTrack = reconciled.get(id)
-			const confirmsMutation =
-				provenance.kind === 'delete'
-					? !fetchedTrack
-					: provenance.kind === 'create'
-						? Boolean(fetchedTrack)
-						: Boolean(
-								fetchedTrack &&
-								JSON.stringify(fetchedTrack) === JSON.stringify(provenance.row)
-							)
-			if (confirmsMutation) trackMutationProvenance.delete(id)
+			// Lists run serially. Only a pending create can still return a
+			// snapshot taken before a deletion.
+			if (provenance.kind !== 'delete' || !pendingCreates)
+				trackMutationProvenance.delete(id)
 		}
 
-		return sortCreatedAtDescIdDesc([...reconciled.values()])
+		const rows = [...reconciled.values()]
+		return sortCreatedAtDescIdDesc(
+			removedRecordIds.size
+				? rows.filter((track) => !removedRecordIds.has(track.record_id))
+				: rows
+		)
 	}
 
 	async function runSerializedTrackOperation<T>(
@@ -421,17 +403,53 @@ export const useTracksStore = defineStore('tracks', () => {
 		return createdPromise
 	}
 
+	// Keep delete markers while any pending manual creation can return older rows.
+	function beginManualTrackReadback() {
+		const token = Symbol()
+		manualTrackReadbacks.add(token)
+		return () => manualTrackReadbacks.delete(token)
+	}
+
+	/** Merge a track insert or manual record import in one publication. */
+	function mergeCreatedTracks(created: readonly LibraryTrack[]) {
+		if (!created.length || runtime.capture().descriptor.readOnly) return
+		const context = captureContext(accountGeneration)
+		if (!context) return
+		// A concurrent library refresh may already have exposed these rows to
+		// edits or deletes. Do not replace those newer values with this read.
+		const missing = created.filter(
+			(track) =>
+				!removedRecordIds.has(track.record_id) &&
+				!trackList.get(track.id) &&
+				!trackOperationRevisions.has(track.id) &&
+				trackMutationProvenance.get(track.id)?.kind !== 'delete'
+		)
+		if (!missing.length) return
+		trackList.batch(() => {
+			for (const track of missing) {
+				recordCommittedTrackMutation(track.id, context, {
+					kind: 'create',
+					row: track
+				})
+				insertTrack(track)
+			}
+		})
+	}
+
 	async function createTrack(
 		trackData: TrackCreateInput
 	): Promise<LibraryTrack | null> {
 		const context = await resolveMutationContext(accountGeneration)
-		if (!context) return null
+		if (!context || !isCurrentRecord(context, trackData.record_id)) return null
 		const activity = beginMutationActivity(context, 'create')
 		try {
 			const repositories = repositoriesFor(context)
 			if (!repositories) return null
 			const outcome = await repositories.tracks.create(context, trackData)
-			if (!isCurrentAccountContext(context) || outcome.status === 'stale') {
+			if (
+				!isCurrentRecord(context, trackData.record_id) ||
+				outcome.status === 'stale'
+			) {
 				return null
 			}
 			if (outcome.status !== 'success') {
@@ -445,15 +463,13 @@ export const useTracksStore = defineStore('tracks', () => {
 				return null
 			}
 			reportDecodeIssues(outcome.issues, (message) => toast.warning(message))
-			recordCommittedTrackMutation(outcome.value.id, context, {
-				kind: 'create',
-				row: outcome.value
-			})
-			upsertTrack(outcome.value)
+			mergeCreatedTracks([outcome.value])
+			const current = trackList.get(outcome.value.id)
+			if (!current) return null
 			toast.success('Track created successfully.')
-			return outcome.value
+			return current
 		} catch (error) {
-			if (!isCurrentAccountContext(context)) return null
+			if (!isCurrentRecord(context, trackData.record_id)) return null
 			console.error('Failed to create track:', error)
 			toast.error('Error creating track.')
 			return null
@@ -528,9 +544,11 @@ export const useTracksStore = defineStore('tracks', () => {
 						expectedUpdatedAt: options?.expectedUpdatedAt
 					})
 
-					if (!isCurrentAccountContext(context) || outcome.status === 'stale') {
-						return { track: null, error: null, issues: [], stale: true }
-					}
+					if (
+						!isCurrentRecord(context, originalTrack.record_id) ||
+						outcome.status === 'stale'
+					)
+						return staleResult
 					if (
 						outcome.status === 'conflict' &&
 						outcome.reason === 'precondition-failed'
@@ -540,7 +558,7 @@ export const useTracksStore = defineStore('tracks', () => {
 						rollbackTrack(optimisticTrack, originalTrack)
 						const refreshed = await fetchAllTracks({ fresh: true })
 						if (
-							!isCurrentAccountContext(context) ||
+							!isCurrentRecord(context, originalTrack.record_id) ||
 							trackOperationRevisions.get(id) !== operationRevision
 						)
 							return staleResult
@@ -590,9 +608,8 @@ export const useTracksStore = defineStore('tracks', () => {
 						stale: false
 					}
 				} catch (error) {
-					if (!isCurrentAccountContext(context)) {
-						return { track: null, error: null, issues: [], stale: true }
-					}
+					if (!isCurrentRecord(context, originalTrack.record_id))
+						return staleResult
 					const ownsOperation =
 						trackOperationRevisions.get(id) === operationRevision
 					if (!ownsOperation) {
@@ -637,28 +654,6 @@ export const useTracksStore = defineStore('tracks', () => {
 			return result.track
 		} finally {
 			finishMutationActivity(activity)
-		}
-	}
-
-	function createTrackBatchIssue(code: TrackBatchIssueCode): TrackBatchIssue {
-		return { code, message: TRACK_BATCH_ISSUE_MESSAGES[code] }
-	}
-
-	function createFailedTrackBatchResult(
-		id: string,
-		status: 'stale' | 'not_found' | 'invalid' | 'unknown' | 'unattempted',
-		code: TrackBatchIssueCode,
-		operation: TrackBatchUpdateResult['operation']
-	): TrackBatchUpdateResult {
-		const issue = createTrackBatchIssue(code)
-		return {
-			id,
-			status,
-			success: false,
-			track: null,
-			issue,
-			error: issue.message,
-			operation
 		}
 	}
 
@@ -707,46 +702,29 @@ export const useTracksStore = defineStore('tracks', () => {
 		}
 	}
 
-	async function requestTrackEnrichmentChunk(
+	function reconcileBatchResult(
 		context: FetchContext,
-		updates: readonly TrackBatchUpdate[]
-	): Promise<RepositoryTrackChunkResponse> {
-		const repositories = repositoriesFor(context)
-		if (!repositories) return { kind: 'cancelled' }
-		const outcome = await repositories.tracks.updateBatch(context, updates)
-		if (!isCurrentAccountContext(context) || outcome.status === 'stale') {
-			return { kind: 'cancelled' }
-		}
-		if (outcome.status !== 'success') {
-			return {
-				kind: 'unknown',
-				error:
-					outcome.status === 'unavailable'
-						? (outcome.error ?? new Error(outcome.reason))
-						: new Error(outcome.reason)
-			}
-		}
-		if (
-			!runtime.acceptRepositoryRevision(context, outcome.repositoryRevision)
-		) {
-			return { kind: 'cancelled' }
-		}
-		return {
-			kind: 'settled',
-			results: outcome.value.results,
-			decodeIssues: outcome.issues,
-			refreshRequired: outcome.value.results.some(
-				(result) =>
-					result.status === 'unknown' ||
-					result.issue?.code === 'invalid_response'
-			),
-			stoppedByCapacity: outcome.value.results.some(
-				(result) => result.issue?.code === 'receipt_capacity'
-			),
-			stoppedByUnknown: outcome.value.results.some(
-				(result) => result.status === 'unknown'
+		mutation: OptimisticBatchMutation | null,
+		result: TrackBatchUpdateResult
+	): TrackBatchUpdateResult {
+		if (result.success && removedRecordIds.has(result.track.record_id)) {
+			return createFailedTrackBatchResult(
+				result.id,
+				'not_found',
+				'not_found',
+				result.operation
 			)
 		}
+		if (!result.success) {
+			rollbackOptimisticBatchMutation(mutation)
+			return result
+		}
+		recordCommittedTrackMutation(result.id, context, {
+			kind: 'update',
+			row: result.track
+		})
+		upsertTrack(result.track)
+		return result
 	}
 
 	async function updateTracksBatch(
@@ -766,8 +744,7 @@ export const useTracksStore = defineStore('tracks', () => {
 					createFailedTrackBatchResult(
 						batchUpdate.id,
 						'unattempted',
-						'account_replaced',
-						null
+						'account_replaced'
 					)
 				),
 				cancelled: true,
@@ -779,9 +756,7 @@ export const useTracksStore = defineStore('tracks', () => {
 			batchUpdates.length
 		)
 		const decodeIssues: DecodeIssue[] = []
-		let cancelled = false
-		let stoppedByCapacity = false
-		let requiresFreshReview = false
+		let stopReason: TrackBatchStopReason | null = null
 		let progressCount = 0
 		let nextProgressOrdinal = 0
 
@@ -807,196 +782,169 @@ export const useTracksStore = defineStore('tracks', () => {
 				orderedResults[entry.ordinal] = createFailedTrackBatchResult(
 					entry.update.id,
 					'invalid',
-					'duplicate_track_id',
-					null
+					'duplicate_track_id'
 				)
 				return false
 			})
-		publishOrderedProgress()
+
+		// Keep the original track locks and optimistic writes through a split.
+		// Each accepted response reconciles once, in the original input order.
+		const persistChunk = async (
+			entries: TrackEnrichmentBatchRequestEntry[]
+		): Promise<TrackBatchStopReason | null> => {
+			const pending = trackList.batch(
+				() =>
+					new Map(
+						entries.map(({ update }) => [
+							update.id,
+							beginOptimisticBatchMutation(update)
+						])
+					)
+			)
+
+			const dispatch = async (
+				part: TrackEnrichmentBatchRequestEntry[]
+			): Promise<TrackBatchStopReason | null> => {
+				const repositories = repositoriesFor(context)
+				if (!repositories) return 'account_replaced'
+				const outcome = await repositories.tracks.updateBatch(
+					context,
+					part.map(({ update }) => update)
+				)
+				if (!isCurrentAccountContext(context) || outcome.status === 'stale')
+					return 'account_replaced'
+				if (outcome.status === 'success') {
+					if (
+						!runtime.acceptRepositoryRevision(
+							context,
+							outcome.repositoryRevision
+						)
+					)
+						return 'account_replaced'
+					if (outcome.value === 'too-large' && part.length > 1) {
+						const middle = Math.floor(part.length / 2)
+						const stopped = await dispatch(part.slice(0, middle))
+						return stopped ?? dispatch(part.slice(middle))
+					}
+					decodeIssues.push(...outcome.issues)
+				}
+
+				const results =
+					outcome.status === 'success' && outcome.value !== 'too-large'
+						? outcome.value
+						: part.map(({ update }) =>
+								createFailedTrackBatchResult(
+									update.id,
+									'unknown',
+									'request_unknown'
+								)
+							)
+
+				const stopped = trackList.batch((): TrackBatchStopReason | null => {
+					let reason: TrackBatchStopReason | null = null
+					for (const [index, { update, ordinal }] of part.entries()) {
+						const mutation = pending.get(update.id) ?? null
+						if (
+							mutation &&
+							trackOperationRevisions.get(update.id) !==
+								mutation.operationRevision
+						)
+							return 'account_replaced'
+						const response = results[index]
+						const result =
+							response?.id === update.id &&
+							(!response.success || response.track?.id === update.id)
+								? response
+								: createFailedTrackBatchResult(
+										update.id,
+										'invalid',
+										'invalid_response',
+										response?.operation
+									)
+						orderedResults[ordinal] = reconcileBatchResult(
+							context,
+							mutation,
+							result
+						)
+						finishOptimisticBatchMutation(mutation)
+						pending.delete(update.id)
+						if (result.status === 'unknown') reason = 'prior_chunk_unknown'
+						if (result.issue?.code === 'receipt_capacity')
+							reason = 'receipt_capacity'
+					}
+					return reason
+				})
+				publishOrderedProgress()
+				return stopped
+			}
+
+			try {
+				return await dispatch(entries)
+			} finally {
+				// A split can stop partway through, leaving the tail unattempted.
+				if (pending.size && isCurrentAccountContext(context)) {
+					trackList.batch(() => {
+						for (const mutation of pending.values()) {
+							rollbackOptimisticBatchMutation(mutation)
+							finishOptimisticBatchMutation(mutation)
+						}
+					})
+				}
+			}
+		}
 
 		try {
+			publishOrderedProgress()
 			for (
-				let chunkStart = 0;
-				chunkStart < actionableEntries.length;
-				chunkStart += TRACK_ENRICHMENT_BATCH_SIZE
+				let start = 0;
+				start < actionableEntries.length;
+				start += TRACK_ENRICHMENT_BATCH_SIZE
 			) {
-				if (!isCurrentAccountContext(context)) {
-					cancelled = true
-					break
-				}
 				const entries = actionableEntries.slice(
-					chunkStart,
-					chunkStart + TRACK_ENRICHMENT_BATCH_SIZE
+					start,
+					start + TRACK_ENRICHMENT_BATCH_SIZE
 				)
+				stopReason =
+					await runSerializedTrackBatchOperation<TrackBatchStopReason | null>(
+						context,
+						entries.map((entry) => entry.update.id),
+						'account_replaced',
+						() => persistChunk(entries)
+					)
+				if (stopReason) break
+			}
 
-				const chunkOutcome = await runSerializedTrackBatchOperation(
-					context,
-					entries.map((entry) => entry.update.id),
-					{ kind: 'cancelled' } as const,
-					async () => {
-						if (!(await confirmMutationContext(context, true))) {
-							return { kind: 'cancelled' } as const
-						}
-						const optimisticMutations = trackList.batch(
-							() =>
-								new Map(
-									entries.map((entry) => [
-										entry.update.id,
-										beginOptimisticBatchMutation(entry.update)
-									])
-								)
-						)
-						const response = await requestTrackEnrichmentChunk(
-							context,
-							entries.map((entry) => entry.update)
-						)
-
-						if (response.kind !== 'settled') {
-							if (isCurrentAccountContext(context)) {
-								trackList.batch(() => {
-									for (const mutation of optimisticMutations.values()) {
-										rollbackOptimisticBatchMutation(mutation)
-									}
-								})
-							}
-							for (const mutation of optimisticMutations.values()) {
-								finishOptimisticBatchMutation(mutation)
-							}
-							return response
-						}
-
-						const reconciledResults: TrackBatchUpdateResult[] = []
-						// Publish every reconciled row of this chunk as one array.
-						const reconcileCancelled = trackList.batch(() => {
-							for (const [index, serverResult] of response.results.entries()) {
-								const entry = entries[index]!
-								const mutation =
-									optimisticMutations.get(entry.update.id) ?? null
-								if (serverResult.status === 'updated' && serverResult.track) {
-									try {
-										if (serverResult.track.id !== entry.update.id) {
-											throw new Error('Track batch response ID mismatch')
-										}
-										if (
-											!isCurrentAccountContext(context) ||
-											(mutation &&
-												trackOperationRevisions.get(entry.update.id) !==
-													mutation.operationRevision)
-										) {
-											return true
-										}
-										recordCommittedTrackMutation(entry.update.id, context, {
-											kind: 'update',
-											row: serverResult.track
-										})
-										upsertTrack(serverResult.track)
-										reconciledResults.push(serverResult)
-									} catch {
-										rollbackOptimisticBatchMutation(mutation)
-										reconciledResults.push(
-											createFailedTrackBatchResult(
-												entry.update.id,
-												'invalid',
-												'invalid_response',
-												serverResult.operation
-											)
-										)
-									}
-								} else {
-									rollbackOptimisticBatchMutation(mutation)
-									reconciledResults.push(serverResult)
-								}
-								finishOptimisticBatchMutation(mutation)
-							}
-							return false
-						})
-						if (reconcileCancelled) return { kind: 'cancelled' } as const
-						return {
-							kind: 'settled',
-							results: reconciledResults,
-							decodeIssues: response.decodeIssues,
-							refreshRequired: response.refreshRequired,
-							stoppedByCapacity: response.stoppedByCapacity,
-							stoppedByUnknown: response.stoppedByUnknown
-						} as const
-					}
-				)
-
-				if (chunkOutcome.kind === 'cancelled') {
-					cancelled = true
-					break
-				}
-				if (chunkOutcome.kind === 'unknown') {
-					console.error('Track enrichment batch result could not be confirmed.')
-					for (const entry of entries) {
-						orderedResults[entry.ordinal] = createFailedTrackBatchResult(
-							entry.update.id,
-							'unknown',
-							'request_unknown',
-							null
-						)
-					}
-					requiresFreshReview = true
-					publishOrderedProgress()
-					break
-				}
-				if (chunkOutcome.kind === 'capacity') {
-					for (const entry of entries) {
-						orderedResults[entry.ordinal] = createFailedTrackBatchResult(
-							entry.update.id,
-							'invalid',
-							'receipt_capacity',
-							null
-						)
-					}
-					stoppedByCapacity = true
-					publishOrderedProgress()
-					break
-				}
-
-				decodeIssues.push(...chunkOutcome.decodeIssues)
-				requiresFreshReview ||= chunkOutcome.refreshRequired
-				for (const [index, entry] of entries.entries()) {
-					orderedResults[entry.ordinal] = chunkOutcome.results[index]!
+			if (stopReason) {
+				for (const [ordinal, update] of batchUpdates.entries()) {
+					orderedResults[ordinal] ??= createFailedTrackBatchResult(
+						update.id,
+						'unattempted',
+						stopReason
+					)
 				}
 				publishOrderedProgress()
-				if (chunkOutcome.stoppedByCapacity) {
-					stoppedByCapacity = true
-					break
-				}
-				if (chunkOutcome.stoppedByUnknown) break
-			}
-
-			const unattemptedCode = cancelled
-				? 'account_replaced'
-				: stoppedByCapacity
-					? 'receipt_capacity'
-					: 'prior_chunk_unknown'
-			for (const [ordinal, result] of orderedResults.entries()) {
-				if (result) continue
-				orderedResults[ordinal] = createFailedTrackBatchResult(
-					batchUpdates[ordinal]!.id,
-					'unattempted',
-					unattemptedCode,
-					null
-				)
-			}
-			publishOrderedProgress()
-
-			if (isCurrentAccountContext(context)) {
-				reportDecodeIssues(decodeIssues, (message) => toast.warning(message))
-				if (requiresFreshReview) await fetchAllTracks({ fresh: true })
 			}
 			const results = orderedResults as TrackBatchUpdateResult[]
+			if (isCurrentAccountContext(context)) {
+				reportDecodeIssues(decodeIssues, (message) => toast.warning(message))
+				if (
+					results.some(
+						(result) =>
+							result.status === 'unknown' ||
+							result.status === 'stale' ||
+							result.status === 'not_found' ||
+							result.issue?.code === 'invalid_response'
+					)
+				)
+					await fetchAllTracks({ fresh: true })
+			}
 			return {
 				results,
-				cancelled,
+				cancelled:
+					stopReason === 'account_replaced' ||
+					!isCurrentAccountContext(context),
 				requiresReview: results.some(
-					(result) =>
-						result.status === 'stale' ||
-						result.status === 'not_found' ||
-						result.status === 'invalid' ||
-						result.status === 'unknown'
+					(result) => !result.success && result.status !== 'unattempted'
 				)
 			}
 		} finally {
@@ -1017,13 +965,14 @@ export const useTracksStore = defineStore('tracks', () => {
 			const removedTrack = trackList.current()[trackIndex]!
 			const operationRevision = nextMutationRevision()
 			trackOperationRevisions.set(id, operationRevision)
+			pendingDeletes.add(id)
 			trackList.removeAt(trackIndex)
 			try {
 				const repositories = repositoriesFor(context)
 				if (!repositories) return false
 				const outcome = await repositories.tracks.delete(context, { id })
 				if (
-					!isCurrentAccountContext(context) ||
+					!isCurrentRecord(context, removedTrack.record_id) ||
 					outcome.status === 'stale' ||
 					trackOperationRevisions.get(id) !== operationRevision
 				) {
@@ -1046,26 +995,18 @@ export const useTracksStore = defineStore('tracks', () => {
 				return true
 			} catch (error) {
 				if (
-					!isCurrentAccountContext(context) ||
+					!isCurrentRecord(context, removedTrack.record_id) ||
 					trackOperationRevisions.get(id) !== operationRevision
 				) {
 					return false
 				}
 				console.error('Failed to delete track:', error)
-				if (trackList.indexOf(id) === -1) {
-					trackList.insertAt(
-						sortedInsertionIndex(
-							trackList.current(),
-							removedTrack,
-							compareCreatedAtDescIdDesc
-						),
-						removedTrack
-					)
-				}
+				if (trackList.indexOf(id) === -1) insertTrack(removedTrack)
 				toast.error('Error deleting track.')
 				return false
 			} finally {
 				if (trackOperationRevisions.get(id) === operationRevision) {
+					pendingDeletes.delete(id)
 					trackOperationRevisions.delete(id)
 				}
 			}
@@ -1081,19 +1022,14 @@ export const useTracksStore = defineStore('tracks', () => {
 	}
 
 	function removeTracksByRecordId(recordId: string) {
-		const removedTracks = trackList
-			.current()
-			.filter((track) => track.record_id === recordId)
-		const context = captureContext(accountGeneration)
-		if (context) {
-			for (const track of removedTracks) {
-				recordCommittedTrackMutation(track.id, context, { kind: 'delete' })
-			}
-		}
-		if (removedTracks.length === 0) return
-		trackList.setAll(
-			trackList.current().filter((track) => track.record_id !== recordId)
-		)
+		removedRecordIds.add(recordId)
+		const remaining = trackList.current().filter((track) => {
+			if (track.record_id !== recordId) return true
+			trackMutationProvenance.delete(track.id)
+			return false
+		})
+		if (remaining.length !== trackList.current().length)
+			trackList.setAll(remaining)
 	}
 
 	// Clear tracks when user signs out
@@ -1104,6 +1040,9 @@ export const useTracksStore = defineStore('tracks', () => {
 		activeFetchContext = null
 		mutationRevision = 0
 		trackMutationProvenance.clear()
+		manualTrackReadbacks.clear()
+		removedRecordIds.clear()
+		pendingDeletes.clear()
 		trackOperationRevisions.clear()
 		trackOperationQueues.clear()
 		mutationActivityCounts.create = 0
@@ -1123,10 +1062,13 @@ export const useTracksStore = defineStore('tracks', () => {
 		hasTracks,
 		playableTracks,
 		fetchAllTracks,
+		beginManualTrackReadback,
+		mergeCreatedTracks,
 		createTrack,
 		updateTrack,
 		updateTracksBatch,
 		deleteTrack,
+		pendingTrackDeletes: readonly(pendingDeletes),
 		getTrackById,
 		getTracksByRecordId,
 		removeTracksByRecordId,

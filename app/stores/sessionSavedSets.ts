@@ -497,7 +497,11 @@ export function createSessionSavedSets({
 				...context,
 				revision: nextSavedSetMutationRevision()
 			})
-			if (activeSetId.value === setId) activeSetId.value = null
+			if (activeSetId.value === setId) {
+				invalidateSessionWrites()
+				activeSetId.value = null
+				autoSaveError.value = null
+			}
 			if (selectedSetId.value === setId) selectedSetId.value = null
 			toast.success('Set deleted')
 		} catch (error) {

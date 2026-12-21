@@ -301,9 +301,10 @@ export const useRecordsStore = defineStore('records', () => {
 			}
 
 			const fetchedRecord = reconciled.get(id)
+			// A manual creation may still return a snapshot taken before this delete.
 			const confirmsMutation =
 				provenance.kind === 'delete'
-					? !fetchedRecord
+					? !fetchedRecord && mutationActivityCounts.create === 0
 					: provenance.kind === 'create'
 						? Boolean(fetchedRecord)
 						: Boolean(
@@ -394,6 +395,7 @@ export const useRecordsStore = defineStore('records', () => {
 	): Promise<LibraryRecord | null> {
 		const activity = beginMutationActivity('create')
 		let context: RecordAccountContext | null = null
+		let finishTrackReadback: (() => void) | undefined
 
 		try {
 			context = await resolveMutationContext(activity.generation)
@@ -401,6 +403,8 @@ export const useRecordsStore = defineStore('records', () => {
 
 			const repositories = repositoriesFor(context)
 			if (!repositories) return null
+			if (recordInput.tracks.length)
+				finishTrackReadback = tracksStore.beginManualTrackReadback()
 			const outcome = await repositories.records.createWithTracks(
 				context,
 				recordInput
@@ -419,12 +423,18 @@ export const useRecordsStore = defineStore('records', () => {
 				return null
 			}
 			reportDecodeIssues(outcome.issues, (message) => toast.warning(message))
-			const committedRecord = outcome.value
-			recordCommittedMutation(committedRecord.id, context, {
-				kind: 'create',
-				row: committedRecord
-			})
-			upsertRecord(committedRecord)
+			const { record, tracks, refreshed } = outcome.value
+			if (recordMutationProvenance.get(record.id)?.kind === 'delete')
+				return null
+			const existing = recordList.get(record.id)
+			if (!existing) {
+				recordCommittedMutation(record.id, context, {
+					kind: 'create',
+					row: record
+				})
+				upsertRecord(record)
+			}
+			if (tracks.length) tracksStore.mergeCreatedTracks(tracks)
 
 			const tracksInserted = recordInput.tracks.length
 			toast.success(
@@ -433,34 +443,20 @@ export const useRecordsStore = defineStore('records', () => {
 					: 'Record created successfully.'
 			)
 
-			const refreshResults = await Promise.allSettled([
-				fetchAllRecords({ fresh: true }),
-				tracksStore.fetchAllTracks({ fresh: true })
-			])
-			if (!isCurrentAccountContext(context)) return null
-			let createdRecord = getRecordById(committedRecord.id)
-			const refreshSucceeded =
-				Boolean(createdRecord) &&
-				refreshResults.every(
-					(result) => result.status === 'fulfilled' && result.value === true
-				)
-			if (!createdRecord) {
-				upsertRecord(committedRecord)
-				createdRecord = committedRecord
-			}
-			if (!refreshSucceeded) {
+			if (!refreshed) {
 				toast.warning(
 					'Record created, but your library could not be fully refreshed.'
 				)
 			}
 
-			return createdRecord
+			return existing ?? record
 		} catch (error) {
 			if (!context || !isCurrentAccountContext(context)) return null
 			console.error('Failed to create record with tracks:', error)
 			toast.error('Error creating record.')
 			return null
 		} finally {
+			finishTrackReadback?.()
 			finishMutationActivity(activity)
 		}
 	}

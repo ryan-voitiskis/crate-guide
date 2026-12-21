@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
 	ensureWorkbenchRuntime,
 	getWorkbenchRuntime,
@@ -27,6 +27,19 @@ export const useSessionStore = defineStore('session', () => {
 	const savedSets = createSessionSavedSets({
 		runtime,
 		currentSession: playback.currentSession
+	})
+
+	// Track edits replace immutable rows. Update only the live decks, leaving
+	// the snapshots in played history and the DJ's fader settings untouched.
+	watch([() => tracks.tracks, () => tracks.pendingTrackDeletes.size], () => {
+		playback.decks.value.forEach((deck, index) => {
+			if (!deck.loadedTrack) return
+			// An optimistic removal can still roll back.
+			if (tracks.pendingTrackDeletes.has(deck.loadedTrack.id)) return
+			const track = tracks.getTrackById(deck.loadedTrack.id)
+			if (track) deck.loadedTrack = track
+			else playback.unloadDeck(index)
+		})
 	})
 
 	const showTurntableSim = ref(true)
@@ -66,7 +79,6 @@ export const useSessionStore = defineStore('session', () => {
 		getAdjustedKey: playback.getAdjustedKey,
 		getSuggestionsForDeck: playback.getSuggestionsForDeck,
 		initializeDecks: playback.initializeDecks,
-		setTrackSource: playback.setTrackSource,
 		loadTrack: playback.loadTrack,
 		slideFader: playback.slideFader,
 		resetPitch: playback.resetPitch,

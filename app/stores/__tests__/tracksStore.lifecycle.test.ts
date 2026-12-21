@@ -66,6 +66,13 @@ describe('tracksStore account lifecycle and mutation reconciliation', () => {
 			await expect(oldFetch).resolves.toBe(true)
 
 			expect(store.getTrackById('track-1')?.title).toBe('Updated on server')
+
+			mockQueryBuilder.limit.mockResolvedValueOnce({
+				data: [{ ...updated, title: 'Later edit' }],
+				error: null
+			})
+			await expect(store.fetchAllTracks({ fresh: true })).resolves.toBe(true)
+			expect(store.getTrackById('track-1')?.title).toBe('Later edit')
 		})
 
 		it('does not resurrect a committed delete from an older fetch', async () => {
@@ -95,6 +102,58 @@ describe('tracksStore account lifecycle and mutation reconciliation', () => {
 
 			expect(store.getTrackById('track-1')).toBeUndefined()
 		})
+
+		it.each(['edit', 'delete'] as const)(
+			'preserves a later %s when a delayed create returns after refresh',
+			async (operation) => {
+				const store = createTracksStore()
+				const inserted = createMockOwnedTrack({ title: 'Original' })
+				const response = createDeferred<{
+					data: typeof inserted
+					error: null
+				}>()
+				mockQueryBuilder.single.mockReturnValueOnce(response.promise)
+				const creation = store.createTrack(createTrackInput(inserted.title))
+				await vi.waitFor(() =>
+					expect(mockQueryBuilder.single).toHaveBeenCalledOnce()
+				)
+
+				// A list can expose the insert before its response reaches the editor.
+				mockQueryBuilder.limit.mockResolvedValueOnce({
+					data: [inserted],
+					error: null
+				})
+				await expect(store.fetchAllTracks()).resolves.toBe(true)
+				const edited = { ...inserted, title: 'Edited' }
+				if (operation === 'edit') {
+					mockQueryBuilder.single.mockResolvedValueOnce({
+						data: edited,
+						error: null
+					})
+					await store.updateTrack(inserted.id, { title: edited.title })
+				} else {
+					mockQueryBuilder.single.mockResolvedValueOnce({
+						data: { id: inserted.id, user_id: inserted.user_id },
+						error: null
+					})
+					await expect(store.deleteTrack(inserted.id)).resolves.toBe(true)
+				}
+				mockQueryBuilder.limit.mockResolvedValueOnce({
+					data: operation === 'edit' ? [edited] : [],
+					error: null
+				})
+				await expect(store.fetchAllTracks({ fresh: true })).resolves.toBe(true)
+				const current = store.getTrackById(inserted.id)
+				response.resolve({ data: inserted, error: null })
+
+				await expect(creation).resolves.toBe(current ?? null)
+				expect(store.getTrackById(inserted.id)).toBe(current)
+				if (operation === 'delete')
+					expect(mockToast.success).not.toHaveBeenCalledWith(
+						'Track created successfully.'
+					)
+			}
+		)
 
 		it('keeps create activity active until the last concurrent create settles', async () => {
 			const first = createDeferred<{
@@ -714,6 +773,71 @@ describe('tracksStore account lifecycle and mutation reconciliation', () => {
 	})
 
 	describe('removeTracksByRecordId', () => {
+		it.each(['create', 'update', 'delete'] as const)(
+			'ignores a late %s response after removal of the parent record',
+			async (operation) => {
+				const store = createTracksStore()
+				const track = createMockTrack({ id: 'track-1', record_id: 'record-1' })
+				if (operation !== 'create') store.tracks = [track]
+				const response = createDeferred<{
+					data: ReturnType<typeof createMockOwnedTrack> | null
+					error: Error | null
+				}>()
+				mockQueryBuilder.single.mockReturnValueOnce(response.promise)
+
+				const pending =
+					operation === 'create'
+						? store.createTrack(createTrackInput())
+						: operation === 'update'
+							? store.updateTrack(track.id, { bpm: 132 })
+							: store.deleteTrack(track.id)
+				await vi.waitFor(() =>
+					expect(mockQueryBuilder.single).toHaveBeenCalledOnce()
+				)
+				store.removeTracksByRecordId(track.record_id)
+				expect(store.tracks).toEqual([])
+				response.resolve(
+					operation === 'delete'
+						? { data: null, error: new Error('Already deleted') }
+						: {
+								data: createMockOwnedTrack({ ...track, bpm: 132 }),
+								error: null
+							}
+				)
+
+				await expect(pending).resolves.toBe(
+					operation === 'delete' ? false : null
+				)
+				expect(store.tracks).toEqual([])
+				expect(mockToast.success).not.toHaveBeenCalled()
+				expect(mockToast.error).not.toHaveBeenCalled()
+			}
+		)
+
+		it('filters unseen tracks from a pending fetch only for the affected account', async () => {
+			const store = createTracksStore()
+			const track = createMockOwnedTrack({ record_id: 'record-1' })
+			const response = createDeferred<{ data: (typeof track)[]; error: null }>()
+			mockQueryBuilder.limit.mockReturnValueOnce(response.promise)
+			const pending = store.fetchAllTracks()
+			await vi.waitFor(() =>
+				expect(mockQueryBuilder.limit).toHaveBeenCalledOnce()
+			)
+			store.removeTracksByRecordId(track.record_id)
+			response.resolve({ data: [track], error: null })
+			await expect(pending).resolves.toBe(true)
+			expect(store.tracks).toEqual([])
+
+			store.clearTracks()
+			mockUserStore.supaUser = { id: 'other-user' }
+			mockQueryBuilder.limit.mockResolvedValueOnce({
+				data: [{ ...track, user_id: 'other-user' }],
+				error: null
+			})
+			await expect(store.fetchAllTracks()).resolves.toBe(true)
+			expect(store.getTrackById(track.id)).toBeDefined()
+		})
+
 		it('removes matching tracks and preserves unrelated tracks', () => {
 			const store = createTracksStore()
 			const matchingTrack = createMockTrack({

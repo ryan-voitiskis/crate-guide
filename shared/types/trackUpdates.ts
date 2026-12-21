@@ -33,6 +33,7 @@ export type TrackBatchIssueCode =
 	| 'invalid_audio_features'
 	| 'invalid_item'
 	| 'invalid_response'
+	| 'item_too_large'
 	| 'not_found'
 	| 'prior_chunk_unknown'
 	| 'receipt_capacity'

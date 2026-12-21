@@ -703,8 +703,13 @@ export async function runDiscogsTransfer(
 		let libraryRefreshFailed = false
 		let refreshOutcome: 'not-needed' | 'succeeded' | 'failed' = 'not-needed'
 
-		if (saveResult.successful > 0) {
-			emit({ type: 'refreshing', committed: saveResult.successful })
+		// A retry may confirm an earlier commit whose response was lost.
+		const confirmed = Math.max(
+			saveResult.successful,
+			resolution.retrySummary?.recovered ?? 0
+		)
+		if (confirmed > 0) {
+			emit({ type: 'refreshing', committed: confirmed })
 			let refreshSucceeded = false
 			try {
 				refreshSucceeded = await options.refresh()

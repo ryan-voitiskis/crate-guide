@@ -1,6 +1,5 @@
 import {
-	type BrowserDraftRevisionAuthority,
-	browserDraftRevisionStoreName,
+	BROWSER_DRAFT_STORES,
 	readBrowserDraftRevisionState
 } from './browserDraftRevision'
 import {
@@ -20,11 +19,11 @@ import {
 	requestResult
 } from './browserLibrarySchema'
 import type {
+	BrowserDeviceDraftReadResult,
 	BrowserDraftLeaseState,
 	BrowserLibraryDependencies,
 	BrowserWorkflowDraftEntry,
-	BrowserWorkspaceIdentity,
-	BrowserWorkspaceReadResult
+	BrowserWorkspaceIdentity
 } from './browserLibraryTypes'
 
 function draftLeaseState(
@@ -49,20 +48,15 @@ function draftLeaseState(
 export function listBrowserWorkspaceDrafts(
 	database: IDBDatabase,
 	dependencies: BrowserLibraryDependencies,
-	authority: BrowserDraftRevisionAuthority,
 	identity: BrowserWorkspaceIdentity
-): Promise<BrowserWorkspaceReadResult<readonly BrowserWorkflowDraftEntry[]>> {
+): Promise<BrowserDeviceDraftReadResult<readonly BrowserWorkflowDraftEntry[]>> {
 	const now = browserLibraryTimestamp(dependencies)
 	return runBrowserLibraryReadTransaction(
 		database,
-		[
-			browserDraftRevisionStoreName(authority),
-			BROWSER_LIBRARY_STORES.drafts,
-			BROWSER_LIBRARY_STORES.draftLeases
-		],
+		BROWSER_DRAFT_STORES,
 		async (transaction) => {
 			const [revisionState, storedDrafts, storedLeases] = await Promise.all([
-				readBrowserDraftRevisionState(transaction, authority, identity, true),
+				readBrowserDraftRevisionState(transaction, identity, true),
 				requestResult(
 					transaction
 						.objectStore(BROWSER_LIBRARY_STORES.drafts)
@@ -77,7 +71,7 @@ export function listBrowserWorkspaceDrafts(
 				)
 			])
 			if (
-				!revisionState.exists &&
+				revisionState === null &&
 				(storedDrafts.length > 0 || storedLeases.length > 0)
 			) {
 				throw new BrowserStorageCodecError('/deviceDraftRepository')
@@ -119,7 +113,7 @@ export function listBrowserWorkspaceDrafts(
 			}
 			return {
 				value: drafts,
-				repositoryRevision: revisionState.repositoryRevision
+				deviceRevision: revisionState?.deviceRevision ?? 0
 			}
 		}
 	)
@@ -128,21 +122,16 @@ export function listBrowserWorkspaceDrafts(
 export function readBrowserWorkspaceDraft(
 	database: IDBDatabase,
 	dependencies: BrowserLibraryDependencies,
-	authority: BrowserDraftRevisionAuthority,
 	identity: BrowserWorkspaceIdentity,
 	draftId: string
-): Promise<BrowserWorkspaceReadResult<BrowserWorkflowDraftEntry | null>> {
+): Promise<BrowserDeviceDraftReadResult<BrowserWorkflowDraftEntry | null>> {
 	const now = browserLibraryTimestamp(dependencies)
 	return runBrowserLibraryReadTransaction(
 		database,
-		[
-			browserDraftRevisionStoreName(authority),
-			BROWSER_LIBRARY_STORES.drafts,
-			BROWSER_LIBRARY_STORES.draftLeases
-		],
+		BROWSER_DRAFT_STORES,
 		async (transaction) => {
 			const [revisionState, storedDraft, storedLease] = await Promise.all([
-				readBrowserDraftRevisionState(transaction, authority, identity, true),
+				readBrowserDraftRevisionState(transaction, identity, true),
 				requestResult(
 					transaction
 						.objectStore(BROWSER_LIBRARY_STORES.drafts)
@@ -155,7 +144,7 @@ export function readBrowserWorkspaceDraft(
 				)
 			])
 			if (
-				!revisionState.exists &&
+				revisionState === null &&
 				(storedDraft !== undefined || storedLease !== undefined)
 			) {
 				throw new BrowserStorageCodecError('/deviceDraftRepository')
@@ -178,7 +167,7 @@ export function readBrowserWorkspaceDraft(
 									lease: draftLeaseState(storedLease, identity, draftId, now)
 								}
 							})(),
-				repositoryRevision: revisionState.repositoryRevision
+				deviceRevision: revisionState?.deviceRevision ?? 0
 			}
 		}
 	)

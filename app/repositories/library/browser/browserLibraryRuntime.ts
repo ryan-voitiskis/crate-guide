@@ -16,7 +16,7 @@ export class BrowserTransactionWriter {
 		private readonly dependencies: BrowserLibraryDependencies
 	) {}
 
-	#step(store: IDBObjectStore, operation: 'add' | 'clear' | 'delete' | 'put') {
+	#step(store: IDBObjectStore, operation: 'add' | 'delete' | 'put') {
 		this.#ordinal += 1
 		this.dependencies.onTransactionStep?.({
 			command: this.command,
@@ -26,14 +26,9 @@ export class BrowserTransactionWriter {
 		})
 	}
 
-	add(store: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+	add(store: IDBObjectStore, value: unknown) {
 		this.#step(store, 'add')
-		return key === undefined ? store.add(value) : store.add(value, key)
-	}
-
-	clear(store: IDBObjectStore) {
-		this.#step(store, 'clear')
-		return store.clear()
+		return store.add(value)
 	}
 
 	delete(store: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
@@ -41,9 +36,9 @@ export class BrowserTransactionWriter {
 		return store.delete(key)
 	}
 
-	put(store: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+	put(store: IDBObjectStore, value: unknown) {
 		this.#step(store, 'put')
-		return key === undefined ? store.put(value) : store.put(value, key)
+		return store.put(value)
 	}
 }
 
@@ -109,18 +104,6 @@ export function browserLibraryTimestamp(
 	return (dependencies.now?.() ?? new Date()).toISOString()
 }
 
-export function nextBrowserEntityTimestamp(
-	existingTimestamp: string | null,
-	wallClockTimestamp: string
-): string {
-	if (existingTimestamp === null) return wallClockTimestamp
-	const existingMilliseconds = Date.parse(existingTimestamp)
-	const wallClockMilliseconds = Date.parse(wallClockTimestamp)
-	return wallClockMilliseconds > existingMilliseconds
-		? wallClockTimestamp
-		: new Date(existingMilliseconds + 1).toISOString()
-}
-
 export function browserLibraryRandomUUID(
 	dependencies: BrowserLibraryDependencies
 ): string {
@@ -128,35 +111,8 @@ export function browserLibraryRandomUUID(
 	if (!randomUUID) {
 		throw new BrowserStorageError(
 			'unavailable',
-			'This browser cannot create stable Local library identifiers.'
+			'This browser cannot generate identifiers for draft notifications.'
 		)
 	}
 	return randomUUID.call(globalThis.crypto)
-}
-
-export function browserWorkspaceWideLockName(
-	databaseName: string,
-	workspaceId: string
-): string {
-	return `${databaseName}:workspace:${workspaceId}:wide-write`
-}
-
-export async function withOptionalBrowserLibraryLock<T>(
-	dependencies: BrowserLibraryDependencies,
-	name: string,
-	callback: () => Promise<T>
-): Promise<T> {
-	const lockManager =
-		dependencies.lockManager === undefined
-			? globalThis.navigator?.locks
-			: dependencies.lockManager
-	if (!lockManager) return callback()
-
-	try {
-		return (await lockManager.request(name, { mode: 'exclusive' }, async () =>
-			callback()
-		)) as T
-	} catch (error) {
-		throw normalizeBrowserRepositoryError(error)
-	}
 }
