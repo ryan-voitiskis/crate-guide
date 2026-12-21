@@ -29,7 +29,13 @@ function stubCompactViewport() {
 function createRow(
 	overrides: Partial<TrackEnrichmentRow> = {}
 ): TrackEnrichmentRow {
-	const track = createMockTrack({ id: 'track-1', record_id: 'record-1' })
+	const track = createMockTrack({
+		id: 'track-1',
+		record_id: 'record-1',
+		bpm: null,
+		key: null,
+		mode: null
+	})
 	const record = createMockRecord({ id: 'record-1' })
 	const source = createLocalAudioTrackSource({
 		index: 0,
@@ -161,13 +167,18 @@ describe('TableTrackEnrichmentReview', () => {
 			stagingBlockedReason: 'Ambiguous match'
 		})
 		const stageable = createRow({ id: 'stageable-row' })
-		const wrapper = await mountTable([blocked, stageable])
+		const filled = createRow({
+			id: 'filled-row',
+			track: createMockTrack({ bpm: 128, key: 0, mode: 1 })
+		})
+		const wrapper = await mountTable([blocked, stageable, filled])
 		const rowCheckboxes = wrapper.findAll(
 			'[aria-label^="Stage "]:not([aria-label^="Stage all"])'
 		)
 
 		expect(rowCheckboxes[0]?.attributes('disabled')).toBeDefined()
 		expect(rowCheckboxes[1]?.attributes('disabled')).toBeUndefined()
+		expect(rowCheckboxes[2]?.attributes('disabled')).toBeDefined()
 		await rowCheckboxes[0]?.trigger('click')
 		expect(wrapper.emitted('stage-row')).toBeUndefined()
 

@@ -20,7 +20,10 @@ import {
 	classifyTrackEnrichmentRowBuckets,
 	selectStagedTrackEnrichmentRows
 } from '~/utils/trackEnrichmentReviewView'
-import type { TrackBatchUpdateOutcome } from '~~/shared/types/trackUpdates'
+import type {
+	TrackBatchUpdateOutcome,
+	TrackBatchUpdateResult
+} from '~~/shared/types/trackUpdates'
 
 export type ReviewFilter =
 	| 'ready'
@@ -135,7 +138,7 @@ export type TrackEnrichmentWorkflow = {
 	returnToSource: () => void
 	startAnotherSource: () => void
 	setRowStaged: (row: TrackEnrichmentRow, checked: boolean) => void
-	setFilteredRowsStaged: (checked: boolean) => void
+	setRowsStaged: (rows: readonly TrackEnrichmentRow[], checked: boolean) => void
 	clearStagedRows: () => void
 	openApplyReview: () => void
 	applyStagedRows: () => Promise<void>
@@ -163,6 +166,67 @@ export function getTrackEnrichmentIntentKind(
 	return row.canFillBpm || row.canFillKeyMode
 		? 'fill-empty-fields'
 		: 'evidence-only'
+}
+
+// A successful retry can cover just a subset of a previously failed batch.
+export function isTrackEnrichmentApplyComplete(
+	workflow: Pick<
+		TrackEnrichmentWorkflow,
+		'lastApplySummary' | 'stagedRowIds' | 'rowErrorCount'
+	>
+): boolean {
+	const summary = workflow.lastApplySummary.value
+	return Boolean(
+		summary &&
+		summary.total > 0 &&
+		summary.failed === 0 &&
+		summary.remaining === 0 &&
+		summary.succeeded === summary.total &&
+		workflow.stagedRowIds.value.size === 0 &&
+		workflow.rowErrorCount.value === 0
+	)
+}
+
+function needsRematch(result: TrackBatchUpdateResult) {
+	return (
+		result.status === 'stale' ||
+		result.status === 'unknown' ||
+		result.issue?.code === 'invalid_response'
+	)
+}
+
+function failedReviewRow(
+	row: TrackEnrichmentRow,
+	result: Extract<TrackBatchUpdateResult, { success: false }>,
+	rematched: TrackEnrichmentRow | undefined
+): TrackEnrichmentRow {
+	if (result.status !== 'not_found' && !needsRematch(result)) {
+		return { ...row, error: result.error }
+	}
+
+	// Keep the reviewed snapshot and its fill flags together. A retry must
+	// never switch the target or the draft's reviewed intent behind the scenes.
+	if (
+		result.status !== 'not_found' &&
+		rematched?.track?.updated_at &&
+		rematched.track.id === result.id &&
+		!rematched.stagingBlockedReason &&
+		(result.status !== 'stale' ||
+			rematched.track.updated_at !== row.track?.updated_at) &&
+		getTrackEnrichmentIntentKind(rematched) ===
+			getTrackEnrichmentIntentKind(row)
+	) {
+		return {
+			...rematched,
+			id: row.id,
+			defaultStaged: false,
+			error: result.error
+		}
+	}
+
+	const reason =
+		'The original match could not be confirmed. Reload and resume the saved review before retrying.'
+	return { ...row, stagingBlockedReason: reason, error: reason }
 }
 
 export function useTrackEnrichmentWorkflow(
@@ -318,9 +382,6 @@ export function useTrackEnrichmentWorkflow(
 				return []
 		}
 	})
-	const stageableFilteredRows = computed(() =>
-		filteredRows.value.filter(canStageTrackEnrichmentWorkflowRow)
-	)
 	const stagedBpmCount = computed(() => stagedSelection.value.bpmCount)
 	const stagedKeyModeCount = computed(() => stagedSelection.value.keyModeCount)
 	const stagedEvidenceCount = computed(() => stagedSelection.value.rows.length)
@@ -454,7 +515,15 @@ export function useTrackEnrichmentWorkflow(
 	}
 
 	function isStepComplete(step: number): boolean {
-		return currentStep.value > step || (step === 3 && !!lastApplySummary.value)
+		return (
+			currentStep.value > step ||
+			(step === 3 &&
+				isTrackEnrichmentApplyComplete({
+					lastApplySummary,
+					stagedRowIds,
+					rowErrorCount
+				}))
+		)
 	}
 
 	function canNavigateToStep(step: number): boolean {
@@ -631,22 +700,26 @@ export function useTrackEnrichmentWorkflow(
 	}
 
 	function setRowStaged(row: TrackEnrichmentRow, checked: boolean) {
-		if (isReviewReadOnly.value) return
-		if (!canStageTrackEnrichmentWorkflowRow(row)) return
-		const nextStagedIds = new Set(stagedRowIds.value)
-		if (checked) nextStagedIds.add(row.id)
-		else nextStagedIds.delete(row.id)
-		stagedRowIds.value = nextStagedIds
+		setRowsStaged([row], checked)
 	}
 
-	function setFilteredRowsStaged(checked: boolean) {
+	function setRowsStaged(
+		selection: readonly TrackEnrichmentRow[],
+		checked: boolean
+	) {
 		if (isReviewReadOnly.value) return
-		const nextStagedIds = new Set(stagedRowIds.value)
-		for (const row of stageableFilteredRows.value) {
+		let nextStagedIds: Set<string> | undefined
+		for (const row of selection) {
+			if (
+				stagedRowIds.value.has(row.id) === checked ||
+				!canStageTrackEnrichmentWorkflowRow(row)
+			)
+				continue
+			nextStagedIds ??= new Set(stagedRowIds.value)
 			if (checked) nextStagedIds.add(row.id)
 			else nextStagedIds.delete(row.id)
 		}
-		stagedRowIds.value = nextStagedIds
+		if (nextStagedIds) stagedRowIds.value = nextStagedIds
 	}
 
 	function clearStagedRows() {
@@ -727,9 +800,6 @@ export function useTrackEnrichmentWorkflow(
 
 			applyCompleted.value = 0
 			applyTotal.value = preparedUpdates.length
-			rows.value = rows.value.map((row) =>
-				stagedRowIds.value.has(row.id) ? { ...row, error: null } : row
-			)
 
 			const outcome = await tracks.updateTracksBatch(
 				preparedUpdates.map((entry) => entry.update),
@@ -741,14 +811,6 @@ export function useTrackEnrichmentWorkflow(
 				}
 			)
 			if (!ownsOperation() || !isCurrentContext()) return
-			const confirmedOutcome = outcome.cancelled
-				? {
-						...outcome,
-						results: outcome.results.filter(
-							(result) => result.status !== 'unattempted'
-						)
-					}
-				: outcome
 			await dependencies?.onApplyAttempt?.({
 				rows: preparedUpdates.map(({ row, intentKind, update }) => ({
 					row,
@@ -760,11 +822,13 @@ export function useTrackEnrichmentWorkflow(
 							update.updates.mode !== undefined
 					}
 				})),
-				outcome: confirmedOutcome,
+				outcome,
 				attemptedAt: importedAt
 			})
 			if (!ownsOperation() || !isCurrentContext()) return
-			const results = confirmedOutcome.results
+			const results = outcome.results.filter(
+				(result) => result.status !== 'unattempted'
+			)
 			const resultByTrackId = new Map(
 				results.map((result) => [result.id, result])
 			)
@@ -774,22 +838,22 @@ export function useTrackEnrichmentWorkflow(
 					entry.row.track ? resultByTrackId.get(entry.row.track.id) : undefined
 				])
 			)
-			const currentTracksById = new Map(
-				tracks.tracks.map((track) => [track.id, track])
-			)
-
-			rows.value = rows.value.map((row) => {
+			// Include every source in a rematch so competing claims stay blocked.
+			// Only failed rows may take a new match. A matcher failure must not
+			// discard the confirmed successes from this batch.
+			const rematched = results.some(needsRematch)
+				? await buildTrackEnrichmentRowsAsync({
+						sources: rows.value.map((row) => row.source),
+						tracks: tracks.tracks,
+						records: records.records
+					}).catch(() => [])
+				: []
+			if (!ownsOperation() || !isCurrentContext()) return
+			rows.value = rows.value.map((row, index) => {
 				const result = resultByRowId.get(row.id)
 				if (!result) return row
 				if (!result.success) {
-					return {
-						...row,
-						track:
-							currentTracksById.get(result.id) ?? result.track ?? row.track,
-						applied: false,
-						error: result.error,
-						stagingBlockedReason: row.stagingBlockedReason
-					}
+					return failedReviewRow(row, result, rematched[index])
 				}
 
 				return {
@@ -838,7 +902,7 @@ export function useTrackEnrichmentWorkflow(
 
 			if (remaining > 0) {
 				toast.warning(
-					`Applied ${succeeded} of ${preparedUpdates.length}. ${remaining} remains to retry.`
+					`Applied ${succeeded} of ${preparedUpdates.length}. ${remaining} ${remaining === 1 ? 'remains' : 'remain'} to retry.`
 				)
 			} else if (failed > 0) {
 				toast.error(
@@ -853,9 +917,12 @@ export function useTrackEnrichmentWorkflow(
 	}
 
 	function returnToReview() {
+		const hasRemaining = !!lastApplySummary.value?.remaining
 		lastApplySummary.value = null
 		workflowView.value = 'review'
-		selectedFilter.value = errorCount.value > 0 ? 'review' : 'done'
+		currentPage.value = 1
+		selectedFilter.value =
+			rowErrorCount.value > 0 ? 'review' : hasRemaining ? 'staged' : 'done'
 	}
 
 	return {
@@ -919,7 +986,7 @@ export function useTrackEnrichmentWorkflow(
 		returnToSource,
 		startAnotherSource,
 		setRowStaged,
-		setFilteredRowsStaged,
+		setRowsStaged,
 		clearStagedRows,
 		openApplyReview,
 		applyStagedRows,

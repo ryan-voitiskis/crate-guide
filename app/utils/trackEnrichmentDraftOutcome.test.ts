@@ -113,34 +113,21 @@ describe('track enrichment draft batch outcomes', () => {
 				applied: { bpm: true, keyMode: false },
 				attemptedAt: ATTEMPTED_AT,
 				failureCode: null
-			},
-			{
-				intentKind: 'fill-empty-fields',
-				sourceFingerprint: 'source-track-b',
-				targetTrackId: 'track-b',
-				status: 'failed',
-				applied: { bpm: false, keyMode: false },
-				attemptedAt: ATTEMPTED_AT,
-				failureCode: 'workspace-changed'
 			}
 		])
 		expect(getTrackEnrichmentDraftOutcomeDisposition(outcomes[0]!)).toBe('done')
-		expect(getTrackEnrichmentDraftOutcomeDisposition(outcomes[1]!)).toBe(
-			'rematch'
-		)
 	})
 
 	it.each([
 		['request_unknown', 'unknown'],
-		['prior_chunk_unknown', 'unattempted'],
+		['invalid_response', 'unknown'],
 		['invalid_response', 'invalid']
 	] as const)(
 		'keeps %s distinct from a definite retry',
 		(issueCode, status) => {
 			const [outcome] = map(
 				[binding('track-a')],
-				[failure('track-a', status, issueCode)],
-				status === 'unattempted'
+				[failure('track-a', status, issueCode)]
 			)
 
 			expect(outcome).toMatchObject({
@@ -172,8 +159,7 @@ describe('track enrichment draft batch outcomes', () => {
 	it('maps a definite capacity rejection to retry without claiming an apply', () => {
 		const [outcome] = map(
 			[binding('track-a')],
-			[failure('track-a', 'unattempted', 'receipt_capacity')],
-			true
+			[failure('track-a', 'invalid', 'receipt_capacity')]
 		)
 		expect(outcome).toMatchObject({
 			status: 'failed',
@@ -210,6 +196,35 @@ describe('track enrichment draft batch outcomes', () => {
 		expect(map([binding('track-a')], [], true)).toEqual([])
 		expect(() => map([binding('track-a')], [], false)).toThrowError(
 			new TrackEnrichmentDraftOutcomeMappingError('missing-result')
+		)
+	})
+
+	it.each(['receipt_capacity', 'prior_chunk_unknown'] as const)(
+		'validates the %s stop marker but does not persist it as an attempt',
+		(code) => {
+			const skipped = failure('track-a', 'unattempted', code)
+			expect(map([binding('track-a')], [skipped])).toEqual([])
+			expect(() =>
+				map([binding('track-a')], [skipped, success('track-a')])
+			).toThrowError(
+				new TrackEnrichmentDraftOutcomeMappingError('duplicate-result')
+			)
+			expect(() =>
+				map([binding('track-a'), binding('track-b')], [skipped])
+			).toThrowError(
+				new TrackEnrichmentDraftOutcomeMappingError('missing-result')
+			)
+		}
+	)
+
+	it('rejects an unattempted marker with an inconsistent issue code', () => {
+		expect(() =>
+			map(
+				[binding('track-a')],
+				[failure('track-a', 'unattempted', 'request_unknown')]
+			)
+		).toThrowError(
+			new TrackEnrichmentDraftOutcomeMappingError('result-status-mismatch')
 		)
 	})
 

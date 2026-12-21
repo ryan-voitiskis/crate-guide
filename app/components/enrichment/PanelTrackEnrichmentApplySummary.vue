@@ -10,6 +10,7 @@ import type { ApplySummary } from '~/composables/useTrackEnrichmentWorkflow'
 
 defineProps<{
 	summary: ApplySummary
+	rowErrorCount: number
 	isComplete: boolean
 	isTransitioning: boolean
 	saveStatusLabel: string | null
@@ -32,8 +33,8 @@ const emit = defineEmits<{
 				{{ isComplete ? 'Enrichment complete' : 'Enrichment needs attention' }}
 			</h2>
 			<p class="text-muted-foreground mt-1 text-sm">
-				{{ summary.succeeded }} of {{ summary.total }}
-				staged tracks saved.
+				{{ summary.succeeded }} of {{ summary.total }} staged
+				{{ summary.total === 1 ? 'track' : 'tracks' }} saved.
 			</p>
 
 			<div
@@ -72,7 +73,18 @@ const emit = defineEmits<{
 			</div>
 
 			<NoticeError v-if="summary.failed" class="mt-4 w-full">
-				{{ summary.failed }} updates failed. Review the result rows for details.
+				{{ summary.failed }}
+				{{ summary.failed === 1 ? 'update' : 'updates' }} failed. Review the
+				result rows for details.
+			</NoticeError>
+			<NoticeError v-else-if="rowErrorCount" class="mt-4 w-full">
+				{{ rowErrorCount }}
+				{{
+					rowErrorCount === 1
+						? 'earlier update still needs'
+						: 'earlier updates still need'
+				}}
+				review.
 			</NoticeError>
 			<NoticeWarning v-if="summary.remaining" class="mt-4 w-full">
 				{{ summary.remaining }} staged

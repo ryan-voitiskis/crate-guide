@@ -160,17 +160,20 @@ export function useLocalAudioAnalysis(
 					entry.status === 'tags-only' && entry.analysisSkipReason !== null
 			).length
 	)
-	const analysisCandidateCount = computed(
-		() =>
-			entries.value.filter(
-				(entry) =>
-					entry.source &&
-					entry.analysisSkipReason === null &&
-					entry.source.analysis === null &&
+	function selectAnalysisCandidates(forceEssentia = false) {
+		return entries.value.filter((entry) => {
+			if (entry.status === 'error' || entry.analysisSkipReason !== null)
+				return false
+			return (
+				forceEssentia ||
+				(entry.source?.analysis === null &&
 					(entry.source.bpmSource === null ||
-						entry.source.keyModeSource === null)
-			).length
-	)
+						entry.source.keyModeSource === null))
+			)
+		})
+	}
+	const analysisCandidates = computed(() => selectAnalysisCandidates())
+	const analysisCandidateCount = computed(() => analysisCandidates.value.length)
 	const completeDataCount = computed(
 		() =>
 			entries.value.filter(
@@ -718,19 +721,15 @@ export function useLocalAudioAnalysis(
 	}
 
 	async function analyzeNextBatch(limit: number, forceEssentia = false) {
-		const candidates = entries.value.filter((entry) => {
-			if (entry.analysisSkipReason !== null) return false
-			if (entry.status === 'queued' || entry.status === 'error') return true
-			if (!entry.source) return false
-			return (
-				forceEssentia ||
-				(entry.source.analysis === null &&
-					(entry.source.bpmSource === null ||
-						entry.source.keyModeSource === null))
-			)
-		})
+		const candidates = forceEssentia
+			? selectAnalysisCandidates(true)
+			: analysisCandidates.value
+		// Direct callers can start before a metadata scan. Only scanMetadata retries errors.
+		const batch = candidates.length
+			? candidates
+			: entries.value.filter((entry) => entry.status === 'queued')
 		await runBatch(
-			candidates.slice(0, Math.max(1, limit)),
+			batch.slice(0, Math.max(1, limit)),
 			forceEssentia ? 'force-analysis' : 'missing-analysis'
 		)
 	}

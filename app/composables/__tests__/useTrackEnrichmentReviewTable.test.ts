@@ -44,7 +44,13 @@ function createRow(
 			label: null,
 			warnings: []
 		},
-		track: createMockTrack({ id: 'track-' + id, title }),
+		track: createMockTrack({
+			id: 'track-' + id,
+			title,
+			bpm: null,
+			key: null,
+			mode: null
+		}),
 		record: createMockRecord({ id: 'record-' + id }),
 		confidence: 'high',
 		score: 90,
@@ -73,16 +79,14 @@ function createTable(rows: TrackEnrichmentRow[]) {
 	const stagedRowIds = ref(new Set<string>())
 	const currentPage = ref(1)
 	const selectedFileName = ref<string | null>('library.xml')
-	const setRowStaged = vi.fn()
-	const setFilteredRowsStaged = vi.fn()
+	const setRowsStaged = vi.fn()
 	const table = scope.run(() =>
 		useTrackEnrichmentReviewTable({
 			filteredRows,
 			stagedRowIds,
 			currentPage,
 			selectedFileName,
-			setRowStaged,
-			setFilteredRowsStaged
+			setRowsStaged
 		})
 	)!
 
@@ -92,8 +96,7 @@ function createTable(rows: TrackEnrichmentRow[]) {
 		stagedRowIds,
 		currentPage,
 		selectedFileName,
-		setRowStaged,
-		setFilteredRowsStaged
+		setRowsStaged
 	}
 }
 
@@ -270,20 +273,28 @@ describe('useTrackEnrichmentReviewTable', () => {
 		expect(table.sortDirection.value).toBe('asc')
 	})
 
-	it('stages the whole filter or only the searched subset', () => {
+	it('stages every eligible row across pages with one call, including after search', () => {
 		const alpha = createRow('alpha', 'Alpha')
-		const beta = createRow('beta', 'Beta')
-		const table = createTable([alpha, beta])
+		const beta = Array.from({ length: 101 }, (_, index) =>
+			createRow('beta-' + index, 'Beta')
+		)
+		const blocked = {
+			...createRow('blocked', 'Beta'),
+			stagingBlockedReason: 'Blocked'
+		}
+		const table = createTable([alpha, ...beta, blocked])
 
 		table.setVisibleRowsStaged(true)
-		expect(table.setFilteredRowsStaged).toHaveBeenCalledWith(true)
-		expect(table.setRowStaged).not.toHaveBeenCalled()
+		expect(table.setRowsStaged).toHaveBeenCalledWith([alpha, ...beta], true)
 
 		table.query.value = 'beta'
 		table.setVisibleRowsStaged(true)
-		expect(table.setRowStaged).toHaveBeenCalledWith(beta, true)
+		expect(table.setRowsStaged).toHaveBeenCalledTimes(2)
+		expect(table.setRowsStaged).toHaveBeenLastCalledWith(beta, true)
 
-		table.stagedRowIds.value = new Set(['beta'])
+		table.stagedRowIds.value = new Set(beta.map((row) => row.id))
 		expect(table.selectionState.value).toBe(true)
+		table.setVisibleRowsStaged(false)
+		expect(table.setRowsStaged).toHaveBeenLastCalledWith(beta, false)
 	})
 })

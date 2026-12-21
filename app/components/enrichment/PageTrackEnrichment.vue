@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { WandSparkles } from '@lucide/vue'
-import type {
-	ReviewFilter,
-	TrackEnrichmentApplyAttempt
+import {
+	isTrackEnrichmentApplyComplete,
+	type ReviewFilter,
+	type TrackEnrichmentApplyAttempt
 } from '~/composables/useTrackEnrichmentWorkflow'
 import type { TrackEnrichmentRow } from '~/utils/trackEnrichment'
 
@@ -72,6 +73,7 @@ const {
 	unmatchedRows,
 	stagedRows,
 	blockedCount,
+	rowErrorCount,
 	errorCount,
 	matchRate,
 	applyProgress,
@@ -96,24 +98,16 @@ const {
 	loadPreparedReview,
 	startAnotherSource,
 	setRowStaged,
-	setFilteredRowsStaged,
+	setRowsStaged,
 	clearStagedRows,
 	openApplyReview,
 	applyStagedRows,
 	returnToReview
 } = workflow
 
-const isApplySummaryComplete = computed(() => {
-	const summary = lastApplySummary.value
-	return Boolean(
-		summary &&
-		summary.total > 0 &&
-		summary.failed === 0 &&
-		summary.remaining === 0 &&
-		summary.succeeded === summary.total &&
-		stagedRowIds.value.size === 0
-	)
-})
+const isApplySummaryComplete = computed(() =>
+	isTrackEnrichmentApplyComplete(workflow)
+)
 
 if (props.initialReview) {
 	loadPreparedReview(props.initialReview.fileName, props.initialReview.rows)
@@ -139,9 +133,13 @@ const {
 	stagedRowIds,
 	currentPage,
 	selectedFileName,
-	setRowStaged,
-	setFilteredRowsStaged
+	setRowsStaged
 })
+
+function reviewResults() {
+	reviewQuery.value = ''
+	returnToReview()
+}
 
 const draftSession = useTrackEnrichmentDraftSession({
 	runtime,
@@ -426,11 +424,12 @@ function handleReviewLocal(
 					<PanelTrackEnrichmentApplySummary
 						v-if="lastApplySummary"
 						:summary="lastApplySummary"
+						:row-error-count="rowErrorCount"
 						:is-complete="isApplySummaryComplete"
 						:is-transitioning="isDraftTransitioning"
 						:save-status-label="draftSaveStatusLabel"
 						:saved-at-accessible-label="draftSavedAtAccessibleLabel"
-						@review-results="returnToReview"
+						@review-results="reviewResults"
 						@use-another-source="handleCompletedAnotherSource"
 						@keep-for-later="handleKeepDraft"
 					/>

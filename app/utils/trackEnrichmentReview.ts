@@ -13,6 +13,7 @@ import {
 	hasEnrichmentValueConflict,
 	isValidEnrichmentBpm,
 	isValidEnrichmentKeyMode,
+	reviewedEnrichmentFields,
 	scoreEnrichmentCandidate
 } from './trackEnrichmentScoring'
 import type {
@@ -25,10 +26,8 @@ import { yieldToMain } from './yieldToMain'
 
 export function canStageEnrichmentRow(row: EnrichmentRow): boolean {
 	return (
-		!!row.track &&
-		!row.applied &&
-		!row.stagingBlockedReason &&
-		(row.canFillBpm || row.canFillKeyMode)
+		(row.canFillBpm || row.canFillKeyMode) &&
+		reviewedEnrichmentFields(row) !== null
 	)
 }
 

@@ -7,6 +7,7 @@ import type {
 	CandidateMatch,
 	CandidateMatchMetadata,
 	EnrichmentConfidence,
+	EnrichmentRow,
 	EnrichmentSource,
 	SourceMatchMetadata
 } from './trackEnrichmentTypes'
@@ -28,6 +29,30 @@ export function isValidEnrichmentKeyMode(
 		key <= 11 &&
 		(mode === 0 || mode === 1)
 	)
+}
+
+/** Confirmation and persistence must agree on which reviewed fields can be filled. */
+export function reviewedEnrichmentFields(
+	row: EnrichmentRow,
+	intentKind: 'fill-empty-fields' | 'evidence-only' = 'fill-empty-fields'
+) {
+	if (!row.track?.updated_at || row.applied || row.stagingBlockedReason)
+		return null
+	if (intentKind === 'evidence-only') return { bpm: false, keyMode: false }
+	const bpm =
+		row.canFillBpm &&
+		row.track.bpm === null &&
+		row.proposedBpmSource !== null &&
+		isValidEnrichmentBpm(row.proposedBpm)
+	const keyMode =
+		row.canFillKeyMode &&
+		row.track.key === null &&
+		row.track.mode === null &&
+		row.proposedKeyModeSource !== null &&
+		isValidEnrichmentKeyMode(row.proposedKey, row.proposedMode)
+	// Never silently convert a stale fill request into an evidence-only save.
+	if (!bpm && !keyMode && (row.canFillBpm || row.canFillKeyMode)) return null
+	return { bpm, keyMode }
 }
 
 export function compareTrackDuration(

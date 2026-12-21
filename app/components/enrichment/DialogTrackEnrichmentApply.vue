@@ -31,10 +31,13 @@ const open = computed({
 	<Dialog v-model:open="open">
 		<DialogContent class="sm:max-w-lg">
 			<DialogHeader>
-				<DialogTitle>Save {{ stagedCount }} staged track changes?</DialogTitle>
+				<DialogTitle>
+					Save changes to {{ stagedCount }}
+					{{ stagedCount === 1 ? 'track' : 'tracks' }}?
+				</DialogTitle>
 				<DialogDescription>
-					Evidence will be saved for every staged match. Only blank BPM and key
-					values will be filled; populated values remain unchanged.
+					Crate Guide will fill only blank BPM and key fields. Existing values
+					will stay the same.
 				</DialogDescription>
 			</DialogHeader>
 
@@ -75,7 +78,10 @@ const open = computed({
 
 			<div class="text-muted-foreground flex items-start gap-2 text-sm">
 				<ShieldCheck class="text-primary mt-0.5 size-4 shrink-0" />
-				<span>Match details and source provenance will be retained.</span>
+				<span>
+					Match details and source information will be saved for every staged
+					track.
+				</span>
 			</div>
 
 			<div v-if="isApplying" class="flex flex-col gap-2">

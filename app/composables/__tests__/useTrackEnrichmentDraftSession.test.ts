@@ -20,8 +20,10 @@ import type {
 	BrowserWorkflowDraftEntry
 } from '~/repositories/library/browser/browserLibraryTypes'
 import type { LibraryRepositoryBundle } from '~/repositories/library/contracts'
+import { createLocalAudioTrackSource } from '~/utils/localAudio'
 import type { RekordboxXmlTrack } from '~/utils/rekordboxXml'
 import { buildTrackEnrichmentRows } from '~/utils/trackEnrichment'
+import { createFailedTrackBatchResult } from '~/utils/trackEnrichmentBatch'
 import { hydrateTrackEnrichmentDraft } from '~/utils/trackEnrichmentDraftHydration'
 import { projectTrackEnrichmentDraft } from '~/utils/trackEnrichmentDraftProjection'
 import { createTrackEnrichmentDraftWorkspaceIdentity } from '~/utils/trackEnrichmentDraftWorkspaceIdentity'
@@ -134,6 +136,9 @@ function workflowHarness(rows: EnrichmentRow[] = []) {
 	})
 	const workflow = {
 		rows: workflowRows,
+		rowErrorCount: computed(
+			() => workflowRows.value.filter((row) => row.error).length
+		),
 		stagedRowIds,
 		selectedFilter,
 		selectedFileName,
@@ -923,6 +928,92 @@ describe('useTrackEnrichmentDraftSession', () => {
 		expect(session.hasDraft.value).toBe(false)
 	})
 
+	it('binds a sparse local file index to its saved observation when only that row is applied', async () => {
+		const fake = fakeRepository()
+		const {
+			session,
+			workflow: { workflow }
+		} = createSession({ repository: fake.repository })
+		await session.initialize()
+		const sources = [10, 1].map((index) => {
+			const title = index === 10 ? 'Track One' : 'Unmatched'
+			return createLocalAudioTrackSource({
+				index,
+				fileName: `${title}.flac`,
+				relativePath: `Artist/${title}.flac`,
+				fileSize: 1024,
+				lastModified: 1,
+				tags: {
+					title,
+					artist: 'Artist',
+					album: null,
+					genres: [],
+					durationSeconds: 240,
+					bpm: 128,
+					key: null
+				},
+				analysis: null
+			})
+		})
+		workflow.selectedFileName.value = '2 files with data'
+		workflow.rows.value = buildTrackEnrichmentRows({
+			sources,
+			tracks: [track()],
+			records: []
+		})
+		const row = workflow.rows.value[0]!
+		workflow.stagedRowIds.value = new Set([row.id])
+		await session.flushSave()
+		const saved = fake.createDraftAndClaim.mock.calls[0]![0].payload
+		const observation = saved.observations.find(
+			(item) => item.name === row.source.name
+		)!
+		expect(observation.ordinal).toBe(1)
+
+		const updated = track({ bpm: 128 })
+		await session.recordApplyAttempt({
+			rows: [
+				{
+					row,
+					intentKind: 'fill-empty-fields',
+					requested: { bpm: true, keyMode: false }
+				}
+			],
+			outcome: {
+				cancelled: false,
+				requiresReview: false,
+				results: [
+					{
+						id: updated.id,
+						status: 'updated',
+						success: true,
+						track: updated,
+						issue: null,
+						error: null,
+						operation: null
+					}
+				]
+			},
+			attemptedAt: NOW
+		})
+		expect(session.saveState.value).toBe('saved')
+		workflow.rows.value = workflow.rows.value.map((item) =>
+			item.id === row.id ? { ...item, track: updated, applied: true } : item
+		)
+		workflow.stagedRowIds.value = new Set()
+		await session.flushSave()
+		expect(session.saveState.value).toBe('saved')
+		const latest = fake.writeDraft.mock.calls.at(-1)![0].payload
+		expect(latest.observations).toEqual(saved.observations)
+		expect(latest.partialOutcomes).toEqual([
+			expect.objectContaining({
+				status: 'succeeded',
+				targetTrackId: updated.id,
+				sourceFingerprint: observation.sourceFingerprint
+			})
+		])
+	})
+
 	it('keeps confirmed outcomes in memory across a failed save and retries them', async () => {
 		const draft = await storedDraft()
 		const fake = fakeRepository(readyEntry(draft))
@@ -1318,6 +1409,131 @@ describe('useTrackEnrichmentDraftSession', () => {
 		expect(session.hasDraft.value).toBe(false)
 		expect(workflow.startAnotherSource).toHaveBeenCalledOnce()
 		expect(workflow.workflow.lastApplySummary.value).toBeNull()
+	})
+
+	it('resumes the unattempted tail as staged and preserves the uncertain first update after retrying the tail', async () => {
+		const tracks = [track(), track({ id: 'track-2', title: 'Track Two' })]
+		const rows = buildTrackEnrichmentRows({
+			sources: [
+				xmlSource(),
+				xmlSource({
+					index: 1,
+					trackId: 'xml-2',
+					name: 'Track Two',
+					locationHint: 'Artist/Release/Track Two.wav'
+				})
+			],
+			tracks,
+			records: []
+		})
+		const draft = await storedDraft(rows)
+		const fake = fakeRepository(readyEntry(draft))
+		const {
+			session,
+			workflow: { workflow }
+		} = createSession({ repository: fake.repository, tracks })
+		await session.initialize()
+		expect(await session.resume()).toBe(true)
+		expect(workflow.stagedRowIds.value.size).toBe(2)
+		await session.recordApplyAttempt({
+			rows: workflow.rows.value.map((row) => ({
+				row,
+				intentKind: 'fill-empty-fields',
+				requested: { bpm: true, keyMode: true }
+			})),
+			outcome: {
+				cancelled: false,
+				requiresReview: true,
+				results: [
+					createFailedTrackBatchResult('track-1', 'unknown', 'request_unknown'),
+					createFailedTrackBatchResult(
+						'track-2',
+						'unattempted',
+						'prior_chunk_unknown'
+					)
+				]
+			},
+			attemptedAt: NOW
+		})
+		workflow.stagedRowIds.value = new Set([rows[1]!.id])
+		expect(await session.keepForLater()).toBe(true)
+		expect(
+			fake.writeDraft.mock.calls.at(-1)![0].payload.partialOutcomes
+		).toEqual([
+			expect.objectContaining({ targetTrackId: 'track-1', status: 'unknown' })
+		])
+
+		expect(await session.resume()).toBe(true)
+		expect(workflow.stagedRowIds.value).toEqual(new Set([rows[1]!.id]))
+		expect(workflow.rows.value[0]?.error).toContain('Check the current track')
+		expect(workflow.rows.value[1]?.error).toBeNull()
+		workflow.stagedRowIds.value = new Set()
+		workflow.lastApplySummary.value = {
+			total: 1,
+			succeeded: 1,
+			failed: 0,
+			remaining: 0,
+			bpm: 1,
+			keyMode: 1,
+			evidence: 1,
+			evidenceOnly: 0
+		}
+
+		expect(await session.acknowledgeCompleteAndDelete()).toBe(false)
+		expect(fake.deleteDraft).not.toHaveBeenCalled()
+		expect(session.hasDraft.value).toBe(true)
+		expect(workflow.rows.value).toHaveLength(2)
+	})
+
+	it('retains the original unknown attempt when capacity prevents a later retry', async () => {
+		const draft = await storedDraft()
+		const fake = fakeRepository(readyEntry(draft))
+		const {
+			session,
+			workflow: { workflow }
+		} = createSession({ repository: fake.repository })
+		await session.initialize()
+		expect(await session.resume()).toBe(true)
+		const rows: TrackEnrichmentApplyAttempt['rows'] = [
+			{
+				row: workflow.rows.value[0]!,
+				intentKind: 'fill-empty-fields',
+				requested: { bpm: true, keyMode: true }
+			}
+		]
+		for (const [attemptedAt, result] of [
+			[
+				NOW,
+				createFailedTrackBatchResult('track-1', 'unknown', 'request_unknown')
+			],
+			[
+				'2026-07-23T04:05:00.000Z',
+				createFailedTrackBatchResult(
+					'track-1',
+					'unattempted',
+					'receipt_capacity'
+				)
+			]
+		] as const) {
+			await session.recordApplyAttempt({
+				rows,
+				outcome: { cancelled: false, requiresReview: true, results: [result] },
+				attemptedAt
+			})
+		}
+		expect(await session.keepForLater()).toBe(true)
+		expect(
+			fake.writeDraft.mock.calls.at(-1)![0].payload.partialOutcomes
+		).toEqual([
+			expect.objectContaining({
+				attemptedAt: NOW,
+				status: 'unknown',
+				failureCode: 'request-unknown'
+			})
+		])
+		expect(await session.resume()).toBe(true)
+		expect(workflow.stagedRowIds.value.size).toBe(0)
+		expect(workflow.rows.value[0]?.error).toBeTruthy()
 	})
 
 	it('preserves a cancelled partial draft with unattempted staged work', async () => {

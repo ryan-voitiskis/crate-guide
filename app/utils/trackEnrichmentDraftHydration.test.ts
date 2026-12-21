@@ -256,7 +256,8 @@ describe('hydrateTrackEnrichmentDraft', () => {
 		expect(result.rows).toHaveLength(1)
 		expect(result.rows[0]).toMatchObject({
 			id: 'rekordboxXml-0-track-1',
-			defaultStaged: false
+			defaultStaged: false,
+			error: null
 		})
 		expect(result.stagedRowIds).toEqual(['rekordboxXml-0-track-1'])
 		expect(result.doneRowIds).toEqual([])
@@ -974,6 +975,7 @@ describe('hydrateTrackEnrichmentDraft', () => {
 		expect(result.status).toBe('ready')
 		if (result.status !== 'ready') throw new Error('Expected a ready draft')
 		expect(result.rows[0]?.applied).toBe(false)
+		expect(result.rows[0]?.error).toContain('Check the current track')
 		expect(result.doneRowIds).toEqual([])
 		expect(result.stagedRowIds).toEqual([])
 		expect(result.changedRowIds).toEqual(['rekordboxXml-0-track-1'])
@@ -1034,6 +1036,8 @@ describe('hydrateTrackEnrichmentDraft', () => {
 			expect(result.status).toBe('ready')
 			if (result.status !== 'ready') throw new Error('Expected a ready draft')
 			expect(result.outcomes[0]?.disposition).toBe(disposition)
+			expect(result.rows[0]?.error).toBeTruthy()
+			expect(result.rows[0]?.stagingBlockedReason).toBeNull()
 			expect(result.decisions[0]).toMatchObject({
 				staged,
 				outcomeDisposition: disposition
@@ -1046,6 +1050,26 @@ describe('hydrateTrackEnrichmentDraft', () => {
 			)
 		}
 	)
+
+	it('does not attach an earlier failure to a replacement match', async () => {
+		const draft = await createDraft()
+		setOutcome(draft, {
+			status: 'failed',
+			failureCode: 'conflict',
+			applied: { bpm: false, keyMode: false }
+		})
+		const result = await hydrateTrackEnrichmentDraft({
+			draft,
+			tracks: [track({ id: 'replacement' })],
+			records: []
+		})
+
+		if (result.status !== 'ready') throw new Error('Expected a ready draft')
+		expect(result.rows[0]?.track?.id).toBe('replacement')
+		expect(result.rows[0]?.error).toBeNull()
+		expect(result.stagedRowIds).toEqual([])
+		expect(result.dropped).toHaveLength(1)
+	})
 
 	it.each([
 		{

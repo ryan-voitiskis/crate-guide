@@ -38,59 +38,44 @@ type FailedOutcomeClassification = Pick<
 	'status' | 'failureCode'
 >
 
-const EXPECTED_STATUS_BY_ISSUE: Readonly<
-	Record<TrackBatchIssueCode, readonly TrackBatchUpdateResult['status'][]>
-> = {
-	account_replaced: ['unattempted'],
-	duplicate_track_id: ['invalid'],
-	invalid_audio_features: ['invalid'],
-	invalid_item: ['invalid'],
-	invalid_response: ['invalid', 'unknown'],
-	not_found: ['not_found'],
-	prior_chunk_unknown: ['unattempted'],
-	receipt_capacity: ['invalid', 'unattempted'],
-	request_unknown: ['unknown'],
-	stale_revision: ['stale'],
-	update_rejected: ['invalid']
-}
+type FailedStatus = Extract<
+	TrackBatchUpdateResult,
+	{ success: false }
+>['status']
+const invalid = { status: 'failed', failureCode: 'invalid' } as const
+const unknownRequest = {
+	status: 'unknown',
+	failureCode: 'request-unknown'
+} as const
 
-const OUTCOME_BY_ISSUE: Readonly<
-	Record<TrackBatchIssueCode, FailedOutcomeClassification>
+// A null entry validates an explicit stop marker without recording an attempt.
+// An absent entry means the status and issue code are inconsistent.
+const OUTCOME_BY_ISSUE: Record<
+	TrackBatchIssueCode,
+	Partial<Record<FailedStatus, FailedOutcomeClassification | null>>
 > = {
-	account_replaced: {
-		status: 'failed',
-		failureCode: 'workspace-changed'
+	account_replaced: { unattempted: null },
+	duplicate_track_id: { invalid },
+	invalid_audio_features: { invalid },
+	invalid_item: { invalid },
+	item_too_large: { invalid },
+	invalid_response: { invalid: unknownRequest, unknown: unknownRequest },
+	not_found: { not_found: { status: 'failed', failureCode: 'not-found' } },
+	prior_chunk_unknown: { unattempted: null },
+	receipt_capacity: {
+		invalid: { status: 'failed', failureCode: 'capacity' },
+		unattempted: null
 	},
-	duplicate_track_id: { status: 'failed', failureCode: 'invalid' },
-	invalid_audio_features: { status: 'failed', failureCode: 'invalid' },
-	invalid_item: { status: 'failed', failureCode: 'invalid' },
-	invalid_response: { status: 'unknown', failureCode: 'request-unknown' },
-	not_found: { status: 'failed', failureCode: 'not-found' },
-	prior_chunk_unknown: {
-		status: 'unknown',
-		failureCode: 'request-unknown'
-	},
-	receipt_capacity: { status: 'failed', failureCode: 'capacity' },
-	request_unknown: { status: 'unknown', failureCode: 'request-unknown' },
-	stale_revision: { status: 'failed', failureCode: 'conflict' },
-	update_rejected: { status: 'failed', failureCode: 'invalid' }
-}
-
-function classifyFailedResult(
-	result: Exclude<TrackBatchUpdateResult, { success: true }>
-): FailedOutcomeClassification {
-	const issueCode = result.issue.code
-	if (!EXPECTED_STATUS_BY_ISSUE[issueCode].includes(result.status)) {
-		throw new TrackEnrichmentDraftOutcomeMappingError('result-status-mismatch')
-	}
-	return OUTCOME_BY_ISSUE[issueCode]
+	request_unknown: { unknown: unknownRequest },
+	stale_revision: { stale: { status: 'failed', failureCode: 'conflict' } },
+	update_rejected: { invalid }
 }
 
 function mapResult(
 	binding: TrackEnrichmentDraftBatchBinding,
 	result: TrackBatchUpdateResult,
 	attemptedAt: string
-): TrackEnrichmentDraftPartialOutcome {
+): TrackEnrichmentDraftPartialOutcome | null {
 	if (result.id !== binding.targetTrackId) {
 		throw new TrackEnrichmentDraftOutcomeMappingError('result-target-mismatch')
 	}
@@ -110,7 +95,11 @@ function mapResult(
 		}
 	}
 
-	const classification = classifyFailedResult(result)
+	const classification = OUTCOME_BY_ISSUE[result.issue.code]?.[result.status]
+	if (classification === undefined) {
+		throw new TrackEnrichmentDraftOutcomeMappingError('result-status-mismatch')
+	}
+	if (classification === null) return null
 	return {
 		intentKind: binding.intentKind,
 		sourceFingerprint: binding.sourceFingerprint,
@@ -123,9 +112,8 @@ function mapResult(
 }
 
 /**
- * Maps only results the repository actually returned. A cancelled batch may
- * omit unattempted bindings; no outcome is invented for them. Cancellation
- * never downgrades an already confirmed success.
+ * Validate all results, but only persist attempted writes. An unattempted
+ * binding must retain its previous outcome, if any, across a later retry.
  */
 export function mapTrackEnrichmentDraftBatchOutcome(input: {
 	bindings: readonly TrackEnrichmentDraftBatchBinding[]
@@ -152,7 +140,10 @@ export function mapTrackEnrichmentDraftBatchOutcome(input: {
 		boundSources.add(binding.sourceFingerprint)
 	}
 
-	const outcomeByTarget = new Map<string, TrackEnrichmentDraftPartialOutcome>()
+	const outcomeByTarget = new Map<
+		string,
+		TrackEnrichmentDraftPartialOutcome | null
+	>()
 	for (const result of input.outcome.results) {
 		if (outcomeByTarget.has(result.id)) {
 			throw new TrackEnrichmentDraftOutcomeMappingError('duplicate-result')

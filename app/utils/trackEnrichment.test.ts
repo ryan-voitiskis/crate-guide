@@ -8,6 +8,7 @@ import {
 	buildTrackEnrichmentUpdate,
 	mergeRekordboxAudioFeatures
 } from './trackEnrichment'
+import { selectStagedTrackEnrichmentRows } from './trackEnrichmentReviewView'
 
 function createRecord(overrides: Partial<DatabaseRecord> = {}): DatabaseRecord {
 	return {
@@ -584,6 +585,61 @@ describe('buildTrackEnrichmentRowsAsync', () => {
 })
 
 describe('buildTrackEnrichmentUpdate', () => {
+	it.each([
+		['unreviewed BPM', { canFillBpm: false }, false, true],
+		['unreviewed key', { canFillKeyMode: false }, true, false],
+		['filled BPM', { track: createTrack({ bpm: 135 }) }, false, true],
+		['partial key', { track: createTrack({ mode: 0 }) }, true, false],
+		['invalid BPM', { proposedBpm: 0 }, false, true],
+		['missing key source', { proposedKeyModeSource: null }, true, false]
+	] as const)(
+		'aligns counts and writes for a row with %s',
+		async (_case, overrides, bpm, keyMode) => {
+			const [match] = buildTrackEnrichmentRows({
+				sources: [createSource()],
+				tracks: [createTrack()],
+				records: [createRecord()]
+			})
+			const row = { ...match!, ...overrides }
+			const selection = selectStagedTrackEnrichmentRows(
+				[row],
+				new Set([row.id])
+			)
+			expect(selection.bpmCount).toBe(Number(bpm))
+			expect(selection.keyModeCount).toBe(Number(keyMode))
+			const update = await buildTrackEnrichmentUpdate(
+				row,
+				'collection.xml',
+				'2026-07-09T00:00:00.000Z'
+			)
+			expect(update?.updates.bpm).toBe(bpm ? 128 : undefined)
+			expect(update?.updates.key).toBe(keyMode ? 9 : undefined)
+			expect(update?.updates.mode).toBe(keyMode ? 0 : undefined)
+			expect(update?.preconditions).toEqual({
+				bpmMustBeNull: bpm,
+				keyModeMustBeNull: keyMode
+			})
+		}
+	)
+
+	it('never swaps stale fill flags for an unreviewed field or an evidence-only write', async () => {
+		const [match] = buildTrackEnrichmentRows({
+			sources: [createSource()],
+			tracks: [createTrack({ key: 9, mode: 0 })],
+			records: [createRecord()]
+		})
+		const row = { ...match!, track: createTrack({ bpm: 135 }) }
+		const selection = selectStagedTrackEnrichmentRows([row], new Set([row.id]))
+		expect(selection.rows).toEqual([])
+		await expect(
+			buildTrackEnrichmentUpdate(
+				row,
+				'collection.xml',
+				'2026-07-09T00:00:00.000Z'
+			)
+		).resolves.toBeNull()
+	})
+
 	it('stores sanitized local metadata and exact applied provenance', async () => {
 		const [row] = buildTrackEnrichmentRows({
 			sources: [createLocalSource({ analysis: true })],
