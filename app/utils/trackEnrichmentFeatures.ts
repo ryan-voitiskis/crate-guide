@@ -16,7 +16,8 @@ import { toRekordboxXmlSource } from './rekordboxXml'
 import { sanitizeTrackEnrichmentDraftRelativePath } from './trackEnrichmentDraftPrivacy'
 import {
 	isValidEnrichmentBpm,
-	isValidEnrichmentKeyMode
+	isValidEnrichmentKeyMode,
+	reviewedEnrichmentFields
 } from './trackEnrichmentScoring'
 import type {
 	EnrichmentConfidence,
@@ -362,23 +363,12 @@ export async function buildEnrichmentUpdate(
 	importedAt: string,
 	intentKind: 'fill-empty-fields' | 'evidence-only' = 'fill-empty-fields'
 ): Promise<TrackBatchUpdate | null> {
-	if (!row.track?.updated_at || row.stagingBlockedReason) return null
+	const fields = reviewedEnrichmentFields(row, intentKind)
+	if (!row.track?.updated_at || !fields) return null
 
 	const updates: TrackBatchUpdate['updates'] = {}
-	const shouldApplyBpm =
-		intentKind === 'fill-empty-fields' &&
-		row.track.bpm === null &&
-		row.proposedBpmSource !== null &&
-		isValidEnrichmentBpm(row.proposedBpm)
-	const shouldApplyKeyMode =
-		intentKind === 'fill-empty-fields' &&
-		row.track.key === null &&
-		row.track.mode === null &&
-		row.proposedKeyModeSource !== null &&
-		isValidEnrichmentKeyMode(row.proposedKey, row.proposedMode)
-
-	if (shouldApplyBpm) updates.bpm = row.proposedBpm
-	if (shouldApplyKeyMode) {
+	if (fields.bpm) updates.bpm = row.proposedBpm
+	if (fields.keyMode) {
 		updates.key = row.proposedKey
 		updates.mode = row.proposedMode
 	}
@@ -395,7 +385,7 @@ export async function buildEnrichmentUpdate(
 					row.track.audio_features,
 					toRekordboxXmlSource(row.source, fileName, importedAt),
 					match,
-					{ bpm: shouldApplyBpm, keyMode: shouldApplyKeyMode },
+					fields,
 					importedAt,
 					row.source.trackId
 				)
@@ -404,8 +394,8 @@ export async function buildEnrichmentUpdate(
 					row.source,
 					match,
 					{
-						bpm: shouldApplyBpm ? row.proposedBpmSource : null,
-						keyMode: shouldApplyKeyMode ? row.proposedKeyModeSource : null
+						bpm: fields.bpm ? row.proposedBpmSource : null,
+						keyMode: fields.keyMode ? row.proposedKeyModeSource : null
 					},
 					importedAt
 				)
@@ -417,8 +407,8 @@ export async function buildEnrichmentUpdate(
 		expectedUpdatedAt: row.track.updated_at,
 		updates,
 		preconditions: {
-			bpmMustBeNull: shouldApplyBpm,
-			keyModeMustBeNull: shouldApplyKeyMode
+			bpmMustBeNull: fields.bpm,
+			keyModeMustBeNull: fields.keyMode
 		}
 	}
 }

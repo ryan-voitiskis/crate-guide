@@ -10,8 +10,7 @@ type UseTrackEnrichmentReviewTableOptions = {
 	stagedRowIds: Ref<ReadonlySet<string>>
 	currentPage: Ref<number>
 	selectedFileName: Readonly<Ref<string | null>>
-	setRowStaged: (row: TrackEnrichmentRow, checked: boolean) => void
-	setFilteredRowsStaged: (checked: boolean) => void
+	setRowsStaged: (rows: readonly TrackEnrichmentRow[], checked: boolean) => void
 }
 
 const rowsPerPage = 100
@@ -97,8 +96,7 @@ export function useTrackEnrichmentReviewTable({
 	stagedRowIds,
 	currentPage,
 	selectedFileName,
-	setRowStaged,
-	setFilteredRowsStaged
+	setRowsStaged
 }: UseTrackEnrichmentReviewTableOptions) {
 	const query = ref('')
 	const sortKey = ref<TrackEnrichmentReviewSortKey | null>(null)
@@ -180,12 +178,7 @@ export function useTrackEnrichmentReviewTable({
 	})
 
 	function setVisibleRowsStaged(checked: boolean) {
-		if (!normalizedQuery.value) {
-			setFilteredRowsStaged(checked)
-			return
-		}
-
-		for (const row of stageableRows.value) setRowStaged(row, checked)
+		setRowsStaged(stageableRows.value, checked)
 	}
 
 	function setSort(nextKey: TrackEnrichmentReviewSortKey) {

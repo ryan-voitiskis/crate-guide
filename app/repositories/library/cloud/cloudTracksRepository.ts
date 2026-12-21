@@ -2,7 +2,7 @@ import { sortCreatedAtDescIdDesc } from '~/utils/supabaseOrdering'
 import { fetchAllSupabasePages } from '~/utils/supabasePagination'
 import type { DecodeIssue } from '~/utils/supabaseRows'
 import {
-	TRACK_ENRICHMENT_BATCH_SIZE,
+	createFailedTrackBatchResult,
 	createTrackEnrichmentBatchRequest,
 	decodeTrackEnrichmentBatchResponse
 } from '~/utils/trackEnrichmentBatch'
@@ -15,33 +15,10 @@ import type {
 	LibraryTrackUpdateInput,
 	TrackCreateInput
 } from '~~/shared/types/library'
-import type {
-	TrackBatchIssue,
-	TrackBatchIssueCode,
-	TrackBatchUpdateOutcome,
-	TrackBatchUpdateResult
-} from '~~/shared/types/trackUpdates'
+import type { TrackBatchUpdateResult } from '~~/shared/types/trackUpdates'
 import { decodeLibraryTrackRow } from '../codecs/supabaseLibraryCodecs'
 import type { TracksRepository } from '../contracts'
 import type { CloudRepositoryState } from './cloudRepositoryState'
-
-const TRACK_BATCH_ISSUE_MESSAGES: Record<TrackBatchIssueCode, string> = {
-	account_replaced: 'Not attempted because the signed-in account changed.',
-	duplicate_track_id: 'The same track appeared more than once in this batch.',
-	invalid_audio_features: 'The enrichment evidence was rejected as invalid.',
-	invalid_item: 'The enrichment update was rejected as invalid.',
-	invalid_response: 'The saved track response could not be verified.',
-	not_found: 'The track is no longer in your collection.',
-	prior_chunk_unknown:
-		'Not attempted because an earlier batch could not be confirmed.',
-	receipt_capacity:
-		'Batch retry capacity is temporarily full. Review again after the 24-hour receipt window.',
-	request_unknown:
-		'The update could not be confirmed. Review the refreshed track before trying again.',
-	stale_revision:
-		'The track changed after review. Review it again before applying.',
-	update_rejected: 'The enrichment update was rejected.'
-}
 
 function serializeTrackArtists(
 	artists: DiscogsArtistDb[]
@@ -118,26 +95,17 @@ function toTrackUpdatePayload(
 	}
 }
 
-function createTrackBatchIssue(code: TrackBatchIssueCode): TrackBatchIssue {
-	return { code, message: TRACK_BATCH_ISSUE_MESSAGES[code] }
-}
-
-function createFailedTrackBatchResult(
-	id: string,
-	status: 'stale' | 'not_found' | 'invalid' | 'unknown' | 'unattempted',
-	code: TrackBatchIssueCode,
-	operation: TrackBatchUpdateResult['operation']
-): TrackBatchUpdateResult {
-	const issue = createTrackBatchIssue(code)
-	return {
-		id,
-		status,
-		success: false,
-		track: null,
-		issue,
-		error: issue.message,
-		operation
-	}
+function isBatchSizeRejection(error: unknown): boolean {
+	// This RPC rejection precedes all writes, including the receipt.
+	// Other 22023 errors (e.g. an operation identity mismatch) are not safe to split.
+	return (
+		error !== null &&
+		typeof error === 'object' &&
+		'code' in error &&
+		error.code === '22023' &&
+		'message' in error &&
+		error.message === 'Enrichment batch exceeds its request bounds.'
+	)
 }
 
 function isCapacityError(error: unknown): boolean {
@@ -147,6 +115,23 @@ function isCapacityError(error: unknown): boolean {
 		'code' in error &&
 		error.code === '54000'
 	)
+}
+
+export function fetchCloudTrackRows(
+	state: CloudRepositoryState,
+	userId: string,
+	recordId?: string
+) {
+	return fetchAllSupabasePages(async (cursor, pageSize) => {
+		let query = state.dependencies.supabase
+			.from('tracks')
+			.select('*')
+			.eq('user_id', userId)
+			.order('id', { ascending: false })
+		if (recordId !== undefined) query = query.eq('record_id', recordId)
+		if (cursor !== null) query = query.lt('id', cursor)
+		return await query.limit(pageSize)
+	})
 }
 
 export function createCloudTracksRepository(
@@ -159,15 +144,7 @@ export function createCloudTracksRepository(
 			const captured = await state.capture(context)
 			if (!state.isLease(captured)) return captured
 			try {
-				const rows = await fetchAllSupabasePages(async (cursor, pageSize) => {
-					let query = dependencies.supabase
-						.from('tracks')
-						.select('*')
-						.eq('user_id', captured.userId)
-						.order('id', { ascending: false })
-					if (cursor !== null) query = query.lt('id', cursor)
-					return await query.limit(pageSize)
-				})
+				const rows = await fetchCloudTrackRows(state, captured.userId)
 				if (!(await state.isCurrent(captured))) return { status: 'stale' }
 				if (rows.some((row) => row.user_id !== captured.userId)) {
 					return { status: 'conflict', reason: 'integrity' }
@@ -250,204 +227,110 @@ export function createCloudTracksRepository(
 			}
 		},
 
-		async updateBatch(context, updates, options) {
+		async updateBatch(context, updates) {
 			const captured = await state.capture(context)
 			if (!state.isLease(captured)) return captured
-			const orderedResults = new Array<TrackBatchUpdateResult | undefined>(
-				updates.length
-			)
-			let cancelled = false
-			let stoppedByCapacity = false
-			let stoppedByUnknown = false
-			const decodeIssues: DecodeIssue[] = []
-			let progressCount = 0
-			let nextProgressOrdinal = 0
-
-			const publishOrderedProgress = () => {
-				while (nextProgressOrdinal < orderedResults.length) {
-					const result = orderedResults[nextProgressOrdinal]
-					if (!result) return
-					nextProgressOrdinal += 1
-					if (result.status === 'unattempted') continue
-					progressCount += 1
-					options?.onProgress?.(progressCount, updates.length, result)
-				}
-			}
-
-			const idCounts = new Map<string, number>()
-			for (const update of updates) {
-				idCounts.set(update.id, (idCounts.get(update.id) ?? 0) + 1)
-			}
-			const actionable = updates
-				.map((update, ordinal) => ({ update, ordinal }))
-				.filter(({ update, ordinal }) => {
-					if ((idCounts.get(update.id) ?? 0) === 1) return true
-					orderedResults[ordinal] = createFailedTrackBatchResult(
-						update.id,
-						'invalid',
-						'duplicate_track_id',
-						null
-					)
-					return false
-				})
-			publishOrderedProgress()
-
 			try {
-				for (
-					let chunkStart = 0;
-					chunkStart < actionable.length;
-					chunkStart += TRACK_ENRICHMENT_BATCH_SIZE
-				) {
-					if (!(await state.isCurrent(captured))) {
-						cancelled = true
-						break
-					}
-					const entries = actionable.slice(
-						chunkStart,
-						chunkStart + TRACK_ENRICHMENT_BATCH_SIZE
-					)
-					const request = await createTrackEnrichmentBatchRequest(entries)
-					let response: ReturnType<
-						typeof decodeTrackEnrichmentBatchResponse
-					> | null = null
-					let lastError: unknown = new Error(
-						'Track enrichment batch returned no response.'
-					)
-
-					for (let attempt = 0; attempt < 2 && !response; attempt += 1) {
-						try {
-							const result = await dependencies.supabase.rpc(
-								'persist_track_enrichment_batch',
-								{
-									p_operation_id: request.operationId,
-									p_operation_hash: request.operationHash,
-									p_items: request.items as unknown as Json
-								}
-							)
-							if (!(await state.isCurrent(captured))) {
-								cancelled = true
-								break
-							}
-							if (result.error) {
-								if (isCapacityError(result.error)) stoppedByCapacity = true
-								lastError = result.error
-								if (stoppedByCapacity) break
-								continue
-							}
-							response = decodeTrackEnrichmentBatchResponse(
-								result.data,
-								request
-							)
-						} catch (error) {
-							if (isCapacityError(error)) stoppedByCapacity = true
-							lastError = error
-							if (stoppedByCapacity) break
-						}
-					}
-					if (cancelled) break
-
-					if (!response) {
-						const issueCode = stoppedByCapacity
-							? 'receipt_capacity'
-							: 'request_unknown'
-						const resultStatus = stoppedByCapacity ? 'invalid' : 'unknown'
-						for (const [index, entry] of entries.entries()) {
-							const requestItem = request.items[index]!
-							orderedResults[entry.ordinal] = createFailedTrackBatchResult(
-								entry.update.id,
-								resultStatus,
-								issueCode,
+				const request = await createTrackEnrichmentBatchRequest(
+					updates.map((update, ordinal) => ({ update, ordinal }))
+				)
+				const rejectChunk = (
+					code: 'receipt_capacity' | 'request_unknown' | 'item_too_large'
+				) =>
+					state.complete(
+						captured,
+						request.items.map((item) =>
+							createFailedTrackBatchResult(
+								item.track_id,
+								code === 'request_unknown' ? 'unknown' : 'invalid',
+								code,
 								{
 									operationId: request.operationId,
-									ordinal: requestItem.ordinal,
-									requestHash: requestItem.request_hash
+									ordinal: item.ordinal,
+									requestHash: item.request_hash
 								}
-							)
-						}
-						void lastError
-						stoppedByUnknown = !stoppedByCapacity
-						publishOrderedProgress()
-						break
-					}
-
-					for (const [index, serverResult] of response.entries()) {
-						const entry = entries[index]!
-						if (serverResult.status === 'updated') {
-							try {
-								const rawTrack =
-									serverResult.track as Database['public']['Tables']['tracks']['Row']
-								if (
-									rawTrack.id !== entry.update.id ||
-									rawTrack.user_id !== captured.userId
-								) {
-									throw new Error('Track batch response identity mismatch')
-								}
-								const decoded = decodeLibraryTrackRow(rawTrack)
-								decodeIssues.push(...decoded.issues)
-								orderedResults[entry.ordinal] = {
-									id: entry.update.id,
-									status: 'updated',
-									success: true,
-									track: decoded.row,
-									issue: null,
-									error: null,
-									operation: serverResult.identity
-								}
-							} catch {
-								orderedResults[entry.ordinal] = createFailedTrackBatchResult(
-									entry.update.id,
-									'invalid',
-									'invalid_response',
-									serverResult.identity
-								)
-							}
-						} else {
-							orderedResults[entry.ordinal] = createFailedTrackBatchResult(
-								entry.update.id,
-								serverResult.status,
-								serverResult.issueCode!,
-								serverResult.identity
-							)
-						}
-					}
-					publishOrderedProgress()
-				}
-
-				const unattemptedCode: TrackBatchIssueCode = cancelled
-					? 'account_replaced'
-					: stoppedByCapacity
-						? 'receipt_capacity'
-						: 'prior_chunk_unknown'
-				for (const [ordinal, result] of orderedResults.entries()) {
-					if (result) continue
-					orderedResults[ordinal] = createFailedTrackBatchResult(
-						updates[ordinal]!.id,
-						'unattempted',
-						unattemptedCode,
-						null
-					)
-				}
-				publishOrderedProgress()
-
-				if (!(await state.isCurrent(captured))) return { status: 'stale' }
-				const results = orderedResults as TrackBatchUpdateResult[]
-				const outcome: TrackBatchUpdateOutcome = {
-					results,
-					cancelled,
-					requiresReview:
-						stoppedByUnknown ||
-						results.some((result) =>
-							['stale', 'not_found', 'invalid', 'unknown'].includes(
-								result.status
 							)
 						)
+					)
+
+				// A lost or malformed response might already have committed. Replay the
+				// exact same request once, never a new identity or smaller requests.
+				let response:
+					ReturnType<typeof decodeTrackEnrichmentBatchResponse> | undefined
+				for (let attempt = 0; attempt < 2; attempt++) {
+					if (!state.isCurrent(captured)) return { status: 'stale' }
+					try {
+						const { data, error } = await dependencies.supabase.rpc(
+							'persist_track_enrichment_batch',
+							{
+								p_operation_id: request.operationId,
+								p_operation_hash: request.operationHash,
+								p_items: request.items as unknown as Json
+							}
+						)
+						if (!state.isCurrent(captured)) return { status: 'stale' }
+						if (error) throw error
+						response = decodeTrackEnrichmentBatchResponse(data, request)
+						break
+					} catch (error) {
+						if (isCapacityError(error)) return rejectChunk('receipt_capacity')
+						// Bounds are checked before receipt lookup. A replay rejection
+						// cannot tell us whether the original operation committed.
+						if (attempt === 0 && isBatchSizeRejection(error)) {
+							return updates.length === 1
+								? rejectChunk('item_too_large')
+								: state.complete(captured, 'too-large' as const)
+						}
+					}
 				}
-				return state.complete(captured, outcome, {
-					issues: decodeIssues,
-					mutated: results.some((result) => result.status === 'updated')
+				if (!response) return rejectChunk('request_unknown')
+
+				const issues: DecodeIssue[] = []
+				const results = response.map(
+					(result, index): TrackBatchUpdateResult => {
+						const id = updates[index]!.id
+						const operation = result.identity
+						if (result.status !== 'updated') {
+							return createFailedTrackBatchResult(
+								id,
+								result.status,
+								result.issueCode!,
+								operation
+							)
+						}
+						try {
+							const raw =
+								result.track as Database['public']['Tables']['tracks']['Row']
+							if (raw.id !== id || raw.user_id !== captured.userId) {
+								throw new Error('Track batch response identity mismatch')
+							}
+							const decoded = decodeLibraryTrackRow(raw)
+							issues.push(...decoded.issues)
+							return {
+								id,
+								status: 'updated',
+								success: true,
+								track: decoded.row,
+								issue: null,
+								error: null,
+								operation
+							}
+						} catch {
+							return createFailedTrackBatchResult(
+								id,
+								'invalid',
+								'invalid_response',
+								operation
+							)
+						}
+					}
+				)
+				return state.complete(captured, results, {
+					issues,
+					mutated: results.some((result) => result.success)
 				})
 			} catch (error) {
-				return (await state.isCurrent(captured))
+				return state.isCurrent(captured)
 					? state.transportFailure(error)
 					: { status: 'stale' }
 			}

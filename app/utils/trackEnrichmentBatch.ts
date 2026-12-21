@@ -2,12 +2,52 @@ import type { Json } from '~~/shared/types/database'
 import type {
 	TrackBatchIssueCode,
 	TrackBatchOperationIdentity,
-	TrackBatchUpdate
+	TrackBatchUpdate,
+	TrackBatchUpdateResult
 } from '~~/shared/types/trackUpdates'
 import { sha256Hex } from './canonicalJson'
 
 export const TRACK_ENRICHMENT_BATCH_SIZE = 100
 export const TRACK_ENRICHMENT_RECEIPT_RETENTION_HOURS = 24
+
+const TRACK_BATCH_ISSUE_MESSAGES: Record<TrackBatchIssueCode, string> = {
+	account_replaced: 'Not attempted because the signed-in account changed.',
+	duplicate_track_id: 'The same track appeared more than once in this batch.',
+	invalid_audio_features: 'The enrichment evidence was rejected as invalid.',
+	invalid_item:
+		'This update was rejected. Check the track details and reduce large metadata fields before retrying.',
+	invalid_response: 'The saved track response could not be verified.',
+	item_too_large:
+		'This track’s enrichment data exceeds the upload limit. Reduce its metadata before retrying.',
+	not_found: 'The track is no longer in your collection.',
+	prior_chunk_unknown:
+		'Not attempted because an earlier batch could not be confirmed.',
+	receipt_capacity:
+		'Batch retry capacity is temporarily full. Review again after the 24-hour receipt window.',
+	request_unknown:
+		'The update could not be confirmed. Review the refreshed track before trying again.',
+	stale_revision:
+		'The track changed after review. Review it again before applying.',
+	update_rejected: 'The enrichment update was rejected.'
+}
+
+export function createFailedTrackBatchResult(
+	id: string,
+	status: Exclude<TrackBatchUpdateResult['status'], 'updated'>,
+	code: TrackBatchIssueCode,
+	operation: TrackBatchOperationIdentity | null = null
+): TrackBatchUpdateResult {
+	const message = TRACK_BATCH_ISSUE_MESSAGES[code]
+	return {
+		id,
+		status,
+		success: false,
+		track: null,
+		issue: { code, message },
+		error: message,
+		operation
+	}
+}
 
 type CanonicalJson =
 	| null

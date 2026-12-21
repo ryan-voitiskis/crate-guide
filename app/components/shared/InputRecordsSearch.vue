@@ -1,30 +1,11 @@
 <script setup lang="ts">
 import { Search } from '@lucide/vue'
-import { onKeyStroke } from '@vueuse/core'
 
 const recordsStore = useWorkbenchRecordsStore()
-
-const searchInputRef = ref()
-
-function focusInput() {
-	nextTick(() => {
-		const inputElement = searchInputRef.value?.$el
-		if (inputElement && typeof inputElement.focus === 'function')
-			inputElement.focus()
-	})
-}
 
 function handleSearch(value: string | number) {
 	recordsStore.performSearch(String(value))
 }
-
-// Focus search input when '/' is pressed (unless already focused)
-onKeyStroke('/', (event) => {
-	if (document.activeElement !== searchInputRef.value?.$el) {
-		event.preventDefault()
-		focusInput()
-	}
-})
 </script>
 
 <template>
@@ -33,7 +14,6 @@ onKeyStroke('/', (event) => {
 			class="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 		/>
 		<Input
-			ref="searchInputRef"
 			data-records-search-input
 			:model-value="recordsStore.searchQuery"
 			name="search"

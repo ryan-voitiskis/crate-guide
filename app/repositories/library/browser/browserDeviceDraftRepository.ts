@@ -2,7 +2,6 @@ import {
 	listBrowserWorkspaceDrafts,
 	readBrowserWorkspaceDraft
 } from './browserDraftReads'
-import { DEVICE_DRAFT_REVISION_AUTHORITY } from './browserDraftRevision'
 import { BrowserLibraryBroadcaster } from './browserLibraryBroadcast'
 import {
 	BrowserStorageError,
@@ -29,7 +28,6 @@ import {
 	type OpenBrowserDeviceDraftRepositoryOptions
 } from './browserLibraryTypes'
 import {
-	type BrowserDraftOperationalCommit,
 	claimBrowserWorkspaceDraft,
 	createBrowserWorkspaceDraftAndClaim,
 	deleteBrowserWorkspaceDraft,
@@ -39,15 +37,6 @@ import {
 	takeOverBrowserWorkspaceDraft,
 	writeBrowserWorkspaceDraft
 } from './browserWorkspaceDrafts'
-
-function deviceResult<T>(
-	commit: BrowserDraftOperationalCommit<T>
-): BrowserDeviceDraftReadResult<T> {
-	return {
-		value: commit.result.value,
-		deviceRevision: commit.result.repositoryRevision
-	}
-}
 
 class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 	readonly #broadcaster: BrowserLibraryBroadcaster
@@ -118,30 +107,26 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 	listDrafts(): Promise<
 		BrowserDeviceDraftReadResult<readonly BrowserWorkflowDraftEntry[]>
 	> {
-		return this.#read(async () => {
-			const result = await listBrowserWorkspaceDrafts(
+		return this.#read(() =>
+			listBrowserWorkspaceDrafts(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity
 			)
-			return { value: result.value, deviceRevision: result.repositoryRevision }
-		})
+		)
 	}
 
 	readDraft(
 		draftId: string
 	): Promise<BrowserDeviceDraftReadResult<BrowserWorkflowDraftEntry | null>> {
-		return this.#read(async () => {
-			const result = await readBrowserWorkspaceDraft(
+		return this.#read(() =>
+			readBrowserWorkspaceDraft(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draftId
 			)
-			return { value: result.value, deviceRevision: result.repositoryRevision }
-		})
+		)
 	}
 
 	createDraftAndClaim(
@@ -154,18 +139,14 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 			const commit = await createBrowserWorkspaceDraftAndClaim(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draft,
 				ownerToken,
-				{
-					repositoryRevision: expected.deviceRevision,
-					draftRevision: expected.draftRevision
-				},
+				expected,
 				committedAt
 			)
 			this.#publish([draft.id], committedAt)
-			return deviceResult(commit)
+			return commit
 		})
 	}
 
@@ -179,7 +160,6 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 			const commit = await claimBrowserWorkspaceDraft(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draftId,
 				ownerToken,
@@ -187,7 +167,7 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 				committedAt
 			)
 			this.#publish([draftId], committedAt)
-			return deviceResult(commit)
+			return commit
 		})
 	}
 
@@ -201,18 +181,14 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 			const commit = await takeOverBrowserWorkspaceDraft(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draftId,
 				ownerToken,
-				{
-					repositoryRevision: expected.deviceRevision,
-					leaseRevision: expected.leaseRevision
-				},
+				expected,
 				committedAt
 			)
 			this.#publish([draftId], committedAt)
-			return deviceResult(commit)
+			return commit
 		})
 	}
 
@@ -226,18 +202,14 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 			const commit = await renewBrowserWorkspaceDraftLease(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draftId,
 				ownerToken,
-				{
-					repositoryRevision: expected.deviceRevision,
-					leaseRevision: expected.leaseRevision
-				},
+				expected,
 				committedAt
 			)
 			this.#publish([draftId], committedAt)
-			return deviceResult(commit)
+			return commit
 		})
 	}
 
@@ -251,18 +223,14 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 			const commit = await releaseBrowserWorkspaceDraftLease(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draftId,
 				ownerToken,
-				{
-					repositoryRevision: expected.deviceRevision,
-					leaseRevision: expected.leaseRevision
-				},
+				expected,
 				committedAt
 			)
 			this.#publish([draftId], committedAt)
-			return deviceResult(commit)
+			return commit
 		})
 	}
 
@@ -276,19 +244,14 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 			const commit = await writeBrowserWorkspaceDraft(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draft,
 				ownerToken,
-				{
-					repositoryRevision: expected.deviceRevision,
-					draftRevision: expected.draftRevision,
-					leaseRevision: expected.leaseRevision
-				},
+				expected,
 				committedAt
 			)
 			this.#publish([draft.id], committedAt)
-			return deviceResult(commit)
+			return commit
 		})
 	}
 
@@ -302,19 +265,14 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 			const commit = await deleteBrowserWorkspaceDraft(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draftId,
 				ownerToken,
-				{
-					repositoryRevision: expected.deviceRevision,
-					draftRevision: expected.draftRevision,
-					leaseRevision: expected.leaseRevision
-				},
+				expected,
 				committedAt
 			)
 			this.#publish([draftId], committedAt, 'delete')
-			return deviceResult(commit)
+			return commit
 		})
 	}
 
@@ -328,23 +286,17 @@ class BrowserDeviceDraftRepositoryImpl implements BrowserDeviceDraftRepository {
 			const commit = await replaceBrowserWorkspaceDraftAndClaim(
 				this.database,
 				this.dependencies,
-				DEVICE_DRAFT_REVISION_AUTHORITY,
 				this.identity,
 				draft,
 				ownerToken,
-				{
-					repositoryRevision: expected.deviceRevision,
-					draftId: expected.draftId,
-					draftRevision: expected.draftRevision,
-					observedLeaseRevision: expected.observedLeaseRevision
-				},
+				expected,
 				committedAt
 			)
 			this.#publish(
 				Array.from(new Set([expected.draftId, draft.id])),
 				committedAt
 			)
-			return deviceResult(commit)
+			return commit
 		})
 	}
 

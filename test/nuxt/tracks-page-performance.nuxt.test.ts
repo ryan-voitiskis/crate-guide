@@ -224,6 +224,21 @@ describe('tracks page render work', () => {
 		expect(pageMocks.records.getRecordById).toHaveBeenCalledTimes(3)
 	})
 
+	it('sorts incomplete keys with missing keys', async () => {
+		const [first, second, third] = pageMocks.tracks.tracks
+		Object.assign(first!, { key: 2, mode: 1 })
+		Object.assign(second!, { key: 11, mode: null })
+		Object.assign(third!, { key: 4, mode: 0 })
+		await mountTracksPage()
+		await wrapper?.get('[data-sort-label="Key"]').trigger('click')
+		await nextTick()
+		expect(getRenderedTrackIds()).toEqual([
+			'track-middle',
+			'track-zebra',
+			'track-alpha'
+		])
+	})
+
 	it('counts BPM and key coverage for the analysis banner from the shared summary', async () => {
 		pageMocks.tracks.tracks = [
 			...pageMocks.tracks.tracks.slice(0, 2),

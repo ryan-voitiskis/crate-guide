@@ -134,7 +134,7 @@ function getTrackSortValue({
 		case 'bpm':
 			return track.bpm || 0
 		case 'key':
-			return track.key === null ? -1 : track.key
+			return parseKeyMode(track.key, track.mode)?.key ?? -1
 		case 'genre':
 			return track.genres[0] || ''
 	}

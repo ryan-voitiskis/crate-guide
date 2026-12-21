@@ -1,25 +1,31 @@
 {
 	"version": 1,
 	"baseline": {
-		"measuredOn": "2026-11-18",
+		"measuredOn": "2026-12-21",
 		"allowancePercent": 3,
 		"initialJavaScript": {
-			"rawBytes": 738666,
-			"gzipBytes": 233888
+			"rawBytes": 472870,
+			"gzipBytes": 150544
 		},
 		"largestOrdinaryChunk": {
-			"rawBytes": 129994,
-			"gzipBytes": 37662
+			"rawBytes": 125064,
+			"gzipBytes": 36276
+		},
+		"loginJavaScript": {
+			"gzipBytes": 249381
 		}
 	},
 	"budgets": {
 		"initialJavaScript": {
-			"rawBytes": 760826,
-			"gzipBytes": 240905
+			"rawBytes": 487057,
+			"gzipBytes": 155061
 		},
 		"largestOrdinaryChunk": {
-			"rawBytes": 133894,
-			"gzipBytes": 38792
+			"rawBytes": 128816,
+			"gzipBytes": 37365
+		},
+		"loginJavaScript": {
+			"gzipBytes": 256863
 		}
 	},
 	"expectedLazyModules": [

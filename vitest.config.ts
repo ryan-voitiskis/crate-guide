@@ -85,12 +85,12 @@ export default defineConfig({
 					name: 'browser',
 					include: ['test/browser/**/*.browser.test.ts'],
 					testTimeout: 120000,
+					// Keep calibrated wall-clock benchmarks isolated from other
+					// CPU- and IndexedDB-heavy browser files.
+					fileParallelism: false,
 					browser: {
 						enabled: true,
 						headless: true,
-						// Keep calibrated wall-clock benchmarks isolated from other
-						// CPU- and IndexedDB-heavy browser files.
-						fileParallelism: false,
 						provider: playwright(),
 						instances: [{ browser: 'chromium' }]
 					}

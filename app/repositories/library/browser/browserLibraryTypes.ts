@@ -1,14 +1,4 @@
 import type { TrackEnrichmentDraft } from '~/types/trackEnrichmentDraft'
-import type {
-	LibraryCoverChange,
-	LibraryDataset,
-	LibraryPreferences
-} from '~~/shared/types/library'
-import type {
-	LibraryRepositoryBundle,
-	RepositoryOutcome,
-	WorkspaceOperationContext
-} from '../contracts'
 
 export const BROWSER_LIBRARY_DATABASE_NAME = 'crate-guide-library'
 export const BROWSER_LIBRARY_SCHEMA_VERSION = 2
@@ -34,17 +24,6 @@ export type BrowserStorageHealth = Readonly<{
 	checkedAt: string
 }>
 
-export type BrowserRepositoryRecoveryOutcome =
-	| Readonly<{
-			status: 'recovered'
-			health: BrowserStorageHealth & Readonly<{ code: 'healthy' }>
-	  }>
-	| Readonly<{ status: 'not-found' }>
-	| Readonly<{
-			status: 'failed'
-			health: BrowserStorageHealth
-	  }>
-
 export type BrowserStorageEstimateOutcome =
 	| Readonly<{
 			status: 'available'
@@ -53,106 +32,9 @@ export type BrowserStorageEstimateOutcome =
 	  }>
 	| Readonly<{ status: 'unsupported' | 'error' }>
 
-export type BrowserCoverCompleteness = 'complete' | 'missing'
-
-export type BrowserWorkspaceManifest = Readonly<{
-	id: string
-	repositoryId: string
-	name: string
-	schemaVersion: number
-	createdAt: string
-	updatedAt: string
-	contentRevision: number
-	repositoryRevision: number
-	lastSuccessfulContentWriteAt: string | null
-	coverCompleteness: BrowserCoverCompleteness
-}>
-
-export type BrowserRepositoryRegistry = Readonly<{
-	key: typeof BROWSER_LIBRARY_REGISTRY_KEY
-	schemaVersion: number
-	catalogRevision: number
-	createdAt: string
-	updatedAt: string
-}>
-
-export type BrowserActiveWorkspaceMarker = Readonly<{
-	key: typeof BROWSER_LIBRARY_ACTIVE_WORKSPACE_KEY
-	workspaceId: string
-	repositoryId: string
-	catalogRevision: number
-	updatedAt: string
-}>
-
-export type BrowserActiveWorkspaceState =
-	| { status: 'none'; catalogRevision: number }
-	| {
-			status: 'active'
-			catalogRevision: number
-			workspaceId: string
-			repositoryId: string
-	  }
-	| {
-			status: 'corrupt'
-			catalogRevision: number | null
-			reason: 'invalid-marker' | 'missing-workspace' | 'repository-mismatch'
-	  }
-
-export type BrowserWorkspaceCatalogSnapshot = Readonly<{
-	catalogRevision: number
-	workspaces: readonly BrowserWorkspaceManifest[]
-}>
-
 export type BrowserWorkspaceIdentity = Readonly<{
 	workspaceId: string
 	repositoryId: string
-}>
-
-export type BrowserCatalogMutationResult<T> = Readonly<{
-	value: T
-	catalogRevision: number
-}>
-
-export type BrowserWorkspaceReadResult<T> = Readonly<{
-	value: T
-	repositoryRevision: number
-}>
-
-export type BrowserWorkspaceMutationResult<T> = BrowserWorkspaceReadResult<T>
-
-export type BrowserWorkspaceCatalogMutationResult<T> = Readonly<{
-	value: T
-	catalogRevision: number
-	repositoryRevision: number
-}>
-
-export type BrowserWorkspaceCatalogCas = BrowserWorkspaceIdentity &
-	Readonly<{
-		catalogRevision: number
-		repositoryRevision: number
-	}>
-
-export type BrowserDraftCas = Readonly<{
-	repositoryRevision: number
-	draftRevision: number | null
-}>
-
-export type BrowserDraftLeaseCas = Readonly<{
-	repositoryRevision: number
-	leaseRevision: number
-}>
-
-export type BrowserDraftWriteCas = Readonly<{
-	repositoryRevision: number
-	draftRevision: number
-	leaseRevision: number
-}>
-
-export type BrowserDraftReplaceCas = Readonly<{
-	repositoryRevision: number
-	draftId: string
-	draftRevision: number
-	observedLeaseRevision: number | null
 }>
 
 export type BrowserDeviceDraftReadResult<T> = Readonly<{
@@ -181,29 +63,6 @@ export type BrowserDeviceDraftReplaceCas = Readonly<{
 	draftId: string
 	draftRevision: number
 	observedLeaseRevision: number | null
-}>
-
-export type BrowserCopyReceiptPhase =
-	'preparing' | 'metadata' | 'covers' | 'verification' | 'complete'
-
-export type BrowserCopyReceiptStatus =
-	'pending' | 'in-progress' | 'paused' | 'failed' | 'complete'
-
-export type BrowserCopyReceipt = Readonly<{
-	migrationId: string
-	sourceContentRevision: number
-	phase: BrowserCopyReceiptPhase
-	status: BrowserCopyReceiptStatus
-	createdAt: string
-	updatedAt: string
-}>
-
-export type BrowserWorkspaceOperations = Readonly<{
-	workspaceId: string
-	lastExportedContentRevision: number | null
-	lastExportedAt: string | null
-	storageHealth: BrowserStorageHealth
-	copyReceipt: BrowserCopyReceipt | null
 }>
 
 export type BrowserWorkflowDraft = Readonly<{
@@ -267,14 +126,6 @@ export type BrowserClaimedDraftState = Readonly<{
 	lease: BrowserDraftLease
 }>
 
-export type BrowserLibrarySnapshot = Readonly<{
-	dataset: LibraryDataset
-	managedCovers: readonly BrowserManagedCover[]
-	contentRevision: number
-	repositoryRevision: number
-	coverCompleteness: BrowserCoverCompleteness
-}>
-
 export type BrowserRepositoryEntityType =
 	| 'workspace'
 	| 'operations'
@@ -308,7 +159,7 @@ export type BrowserRepositoryChange = Readonly<{
 export type BrowserTransactionStep = Readonly<{
 	command: string
 	store: string
-	operation: 'add' | 'clear' | 'delete' | 'put'
+	operation: 'add' | 'delete' | 'put'
 	ordinal: number
 }>
 
@@ -323,33 +174,12 @@ export type BrowserLibraryDependencies = {
 	now?: () => Date
 	randomUUID?: () => string
 	createBroadcastChannel?: (name: string) => BrowserBroadcastChannel | null
-	lockManager?: Pick<LockManager, 'request'> | null
-	createObjectURL?: (blob: Blob) => string
-	revokeObjectURL?: (url: string) => void
-	processCoverFile?: (
-		file: File,
-		crop: Extract<LibraryCoverChange, { type: 'upload' }>['crop']
-	) => Promise<Blob>
 	storageManager?: Pick<StorageManager, 'estimate'> | null
 	onTransactionStep?: (step: BrowserTransactionStep) => void
 	onBlockedUpgrade?: () => void
 	onBlockingUpgrade?: () => void
 	onUnexpectedClose?: () => void
 }
-
-export type BrowserStoredPreferences = Readonly<{
-	workspaceId: string
-	value: LibraryPreferences
-}>
-
-export type BrowserManagedCover = Readonly<{
-	workspaceId: string
-	assetId: string
-	recordId: string
-	blob: Blob
-	createdAt: string
-	updatedAt: string
-}>
 
 export type BrowserStoredWorkflowDraft = Readonly<{
 	envelopeVersion: typeof BROWSER_WORKFLOW_DRAFT_ENVELOPE_VERSION
@@ -391,142 +221,9 @@ export type BrowserStoredDeviceDraftRepository = Readonly<{
 	updatedAt: string
 }>
 
-export type CreateBrowserWorkspaceInput = {
-	id?: string
-	name: string
-	activate?: boolean
-}
-
-export type ReplaceBrowserSnapshotInput = {
-	snapshot: LibraryDataset
-	covers?: ReadonlyMap<string, Blob> | Readonly<Record<string, Blob>>
-}
-
-export type OpenBrowserLibraryRepositoryOptions = {
-	workspaceId: string
-	repositoryId: string
-	isCurrentContext(context: WorkspaceOperationContext): boolean
-	dependencies?: BrowserLibraryDependencies
-}
-
 export type OpenBrowserDeviceDraftRepositoryOptions = {
 	identity: BrowserWorkspaceIdentity
 	dependencies?: BrowserLibraryDependencies
-}
-
-export interface BrowserLibraryRepository extends LibraryRepositoryBundle {
-	readonly workspaceId: string
-	readManifest(): Promise<BrowserWorkspaceManifest | null>
-	readLibrarySnapshot(
-		context: WorkspaceOperationContext
-	): Promise<RepositoryOutcome<BrowserLibrarySnapshot>>
-	replaceSnapshot(
-		context: WorkspaceOperationContext,
-		input: ReplaceBrowserSnapshotInput
-	): Promise<RepositoryOutcome<LibraryDataset>>
-	recoverStorage(): Promise<BrowserRepositoryRecoveryOutcome>
-	subscribe(listener: (change: BrowserRepositoryChange) => void): () => void
-	close(): void
-}
-
-export interface BrowserWorkspaceCatalog {
-	probe(): Promise<BrowserStorageHealth>
-	estimateStorage(): Promise<BrowserStorageEstimateOutcome>
-	listWorkspaces(): Promise<BrowserWorkspaceCatalogSnapshot>
-	readActiveWorkspace(): Promise<BrowserActiveWorkspaceState>
-	createWorkspace(
-		input: CreateBrowserWorkspaceInput,
-		expectedCatalogRevision: number
-	): Promise<BrowserCatalogMutationResult<BrowserWorkspaceManifest>>
-	activateWorkspace(
-		identity: BrowserWorkspaceIdentity | null,
-		expectedCatalogRevision: number
-	): Promise<BrowserActiveWorkspaceState>
-	renameWorkspace(
-		name: string,
-		expected: BrowserWorkspaceCatalogCas
-	): Promise<BrowserWorkspaceCatalogMutationResult<BrowserWorkspaceManifest>>
-	deleteWorkspace(
-		expected: BrowserWorkspaceCatalogCas
-	): Promise<BrowserCatalogMutationResult<void>>
-	readOperations(
-		identity: BrowserWorkspaceIdentity
-	): Promise<BrowserWorkspaceReadResult<BrowserWorkspaceOperations>>
-	listDrafts(
-		identity: BrowserWorkspaceIdentity
-	): Promise<BrowserWorkspaceReadResult<readonly BrowserWorkflowDraftEntry[]>>
-	readDraft(
-		identity: BrowserWorkspaceIdentity,
-		draftId: string
-	): Promise<BrowserWorkspaceReadResult<BrowserWorkflowDraftEntry | null>>
-	recordExport(
-		identity: BrowserWorkspaceIdentity,
-		contentRevision: number,
-		expectedRepositoryRevision: number,
-		exportedAt?: string
-	): Promise<BrowserWorkspaceMutationResult<BrowserWorkspaceOperations>>
-	createDraftAndClaim(
-		identity: BrowserWorkspaceIdentity,
-		draft: BrowserWorkflowDraft,
-		ownerToken: string,
-		expected: BrowserDraftCas
-	): Promise<BrowserWorkspaceMutationResult<BrowserClaimedDraft>>
-	claimDraft(
-		identity: BrowserWorkspaceIdentity,
-		draftId: string,
-		ownerToken: string,
-		expectedRepositoryRevision: number
-	): Promise<BrowserWorkspaceMutationResult<BrowserClaimedDraftState>>
-	takeOverDraft(
-		identity: BrowserWorkspaceIdentity,
-		draftId: string,
-		ownerToken: string,
-		expected: BrowserDraftLeaseCas
-	): Promise<BrowserWorkspaceMutationResult<BrowserClaimedDraftState>>
-	renewDraftLease(
-		identity: BrowserWorkspaceIdentity,
-		draftId: string,
-		ownerToken: string,
-		expected: BrowserDraftLeaseCas
-	): Promise<BrowserWorkspaceMutationResult<BrowserDraftLease>>
-	releaseDraftLease(
-		identity: BrowserWorkspaceIdentity,
-		draftId: string,
-		ownerToken: string,
-		expected: BrowserDraftLeaseCas
-	): Promise<BrowserWorkspaceMutationResult<void>>
-	writeDraft(
-		identity: BrowserWorkspaceIdentity,
-		draft: BrowserWorkflowDraft,
-		ownerToken: string,
-		expected: BrowserDraftWriteCas
-	): Promise<BrowserWorkspaceMutationResult<BrowserWorkflowDraft>>
-	deleteDraft(
-		identity: BrowserWorkspaceIdentity,
-		draftId: string,
-		ownerToken: string,
-		expected: Omit<BrowserDraftWriteCas, 'draftRevision'> & {
-			draftRevision: number
-		}
-	): Promise<BrowserWorkspaceMutationResult<void>>
-	replaceDraftAndClaim(
-		identity: BrowserWorkspaceIdentity,
-		draft: BrowserWorkflowDraft,
-		ownerToken: string,
-		expected: BrowserDraftReplaceCas
-	): Promise<BrowserWorkspaceMutationResult<BrowserClaimedDraft>>
-	writeCopyReceipt(
-		identity: BrowserWorkspaceIdentity,
-		receipt: BrowserCopyReceipt | null,
-		expectedRepositoryRevision: number
-	): Promise<BrowserWorkspaceMutationResult<BrowserWorkspaceOperations>>
-	writeStorageHealth(
-		identity: BrowserWorkspaceIdentity,
-		health: BrowserStorageHealth,
-		expectedRepositoryRevision: number
-	): Promise<BrowserWorkspaceMutationResult<BrowserWorkspaceOperations>>
-	subscribe(listener: (change: BrowserRepositoryChange) => void): () => void
-	close(): void
 }
 
 export interface BrowserDeviceDraftRepository {

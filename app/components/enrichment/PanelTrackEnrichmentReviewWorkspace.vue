@@ -233,10 +233,11 @@ const currentPage = computed({
 		>
 			<span v-if="blockedCount" class="flex items-center gap-1.5">
 				<AlertTriangle class="size-3.5 text-amber-600" />
-				{{ blockedCount }} competing matches blocked
+				{{ blockedCount }}
+				{{ blockedCount === 1 ? 'match' : 'matches' }} blocked
 			</span>
 			<span v-if="errorCount" class="text-destructive">
-				{{ errorCount }} errors
+				{{ errorCount }} {{ errorCount === 1 ? 'error' : 'errors' }}
 			</span>
 		</div>
 
@@ -416,12 +417,12 @@ const currentPage = computed({
 				</div>
 				<div class="min-w-0">
 					<div class="text-sm font-semibold">
-						{{ stagedCount }} tracks staged
+						{{ stagedCount }}
+						{{ stagedCount === 1 ? 'track' : 'tracks' }} staged
 					</div>
 					<div class="text-muted-foreground text-xs">
-						Evidence saved for {{ stagedEvidenceCount }} ·
-						{{ stagedBpmCount }} BPM and {{ stagedKeyModeCount }} key values
-						filled
+						To save · Evidence {{ stagedEvidenceCount }} · BPM
+						{{ stagedBpmCount }} · Keys {{ stagedKeyModeCount }}
 						<template v-if="stagedEvidenceOnlyCount">
 							· {{ stagedEvidenceOnlyCount }} Evidence only
 						</template>

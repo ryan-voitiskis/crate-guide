@@ -78,6 +78,43 @@ describe('sessionStore write queue', () => {
 			transition_rating: 5
 		}
 
+		it.each(['scheduled', 'in flight'])(
+			'discards an autosave that was %s when its set was deleted',
+			async (phase) => {
+				vi.useFakeTimers()
+				try {
+					const store = useSessionStore()
+					store.activeSetId = 'set-active'
+					store.currentSession = [firstEntry]
+					await nextTick()
+					const update = createDeferred<{ data: SavedSetRow; error: null }>()
+					if (phase === 'in flight') {
+						mockQueryBuilder.single.mockReturnValueOnce(update.promise)
+						await vi.advanceTimersByTimeAsync(2000)
+						expect(store.isAutoSaving).toBe(true)
+					}
+					await store.deleteSet('set-active')
+					update.resolve({
+						data: createSavedSetRow({ id: 'set-active' }),
+						error: null
+					})
+					await vi.advanceTimersByTimeAsync(2000)
+					expect(store.activeSetId).toBeNull()
+					expect(store.isAutoSaving).toBe(false)
+					expect(store.savedSets).toEqual([])
+					expect(store.currentSession).toEqual([firstEntry])
+					expect(mockQueryBuilder.insert).not.toHaveBeenCalled()
+
+					// A subsequent deliberate edit can start a new saved set.
+					store.currentSession = [firstEntry, secondEntry]
+					await vi.advanceTimersByTimeAsync(2000)
+					expect(mockQueryBuilder.insert).toHaveBeenCalledOnce()
+				} finally {
+					vi.useRealTimers()
+				}
+			}
+		)
+
 		it('serializes a slow initial autosave and updates the created set with the latest snapshot', async () => {
 			vi.useFakeTimers()
 			const insert = createDeferred<{

@@ -30,9 +30,14 @@ point opens `browserDeviceDraftRepository.ts`. Its storage kernel is in
 runtime dependency graph to that kernel and a short list of draft codec
 helpers. Any other module that appears in the graph fails the test.
 
-These files still declare some types, codecs, and revision paths that only the
-removed library adapter used. A later cleanup will trim them. Data
-compatibility does not depend on that cleanup. The `crate-guide-library`
+The draft repository reads and increments `deviceRevision` in
+`deviceDraftRepositories` for each workspace and repository pair. Drafts,
+leases, and the device revision share one IndexedDB transaction. The
+repository never reads or writes a Local workspace manifest. External
+record imports also use the strict record and track validators in
+`browserLibraryCodecs.ts`.
+
+The `crate-guide-library`
 database name, `BROWSER_LIBRARY_SCHEMA_VERSION` 2, the full store and index
 definitions, migrations 1-2, persisted keys, the broadcast protocol, and the
 lease constants are unchanged, so existing browser data keeps its upgrade

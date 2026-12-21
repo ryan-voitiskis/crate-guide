@@ -139,6 +139,7 @@ function workflowHarness(initialRows: EnrichmentRow[] = []) {
 	})
 	const workflow = {
 		rows,
+		rowErrorCount: computed(() => rows.value.filter((row) => row.error).length),
 		stagedRowIds,
 		selectedFilter,
 		selectedFileName,

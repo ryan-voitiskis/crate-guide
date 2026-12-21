@@ -16,7 +16,7 @@ import {
 } from './track-validation'
 
 export const trackEditorSchema = z.object({
-	title: z.string().min(1, 'Title is required').trim(),
+	title: z.string().trim().min(1, 'Title is required'),
 	position: z.string().refine(isValidTrackPosition, POSITION_ERROR_MESSAGE),
 	duration: z.string().refine(isValidDurationFormat, DURATION_ERROR_MESSAGE),
 	bpm: z.string().refine(isValidBPM, BPM_ERROR_MESSAGE),

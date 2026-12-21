@@ -1,3 +1,4 @@
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import {
 	createMockTrack,
@@ -27,7 +28,6 @@ const mockUserStore = harness.userStore
 const mockSupabaseClient = harness.supabaseClient
 
 // Stub Nuxt composables (these are auto-imported in the store)
-vi.stubGlobal('useTracksStore', () => mockTracksStore)
 vi.stubGlobal('useLibraryPreferencesStore', () => mockPreferencesStore)
 vi.stubGlobal('useUserStore', () => mockUserStore)
 vi.stubGlobal('useSupabaseClient', () => mockSupabaseClient)
@@ -39,6 +39,33 @@ describe('sessionStore deck playback', () => {
 		setActivePinia(createPinia())
 
 		harness.reset()
+		vi.stubGlobal('useTracksStore', () => mockTracksStore)
+	})
+
+	it('keeps a playing deck and its pitch through a failed optimistic delete', async () => {
+		const { useTracksStore } = await import('../tracksStore')
+		vi.stubGlobal('useTracksStore', useTracksStore)
+		const tracks = useTracksStore()
+		const track = createMockTrackWithBpm(128)
+		tracks.tracks = [track]
+		const session = useSessionStore()
+		session.loadTrack(track.id, 0)
+		session.setPitch(0, 37)
+		session.togglePlaying(0)
+		const response = Promise.withResolvers<{ data: null; error: Error }>()
+		harness.queryBuilder.single.mockReturnValueOnce(response.promise)
+		const deletion = tracks.deleteTrack(track.id)
+		await vi.waitFor(() => expect(tracks.tracks).toHaveLength(0))
+		response.resolve({ data: null, error: new Error('Delete failed') })
+		await expect(deletion).resolves.toBe(false)
+		await nextTick()
+		expect(session.decks[0]).toMatchObject({
+			loadedTrack: { id: track.id },
+			pitch: 37,
+			faderPosition: 37,
+			isPlaying: true
+		})
+		session.clearSession()
 	})
 
 	describe('getAdjustedBpm', () => {

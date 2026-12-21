@@ -1,5 +1,5 @@
 import { type Ref, computed, ref } from 'vue'
-import { adjustKey } from '~/utils/keyFunctions'
+import { adjustKey, parseKeyMode } from '~/utils/keyFunctions'
 import { moveSetEntry, removeSetEntry } from '~/utils/setPlanner'
 import { getTrackSuggestions } from '~/utils/trackSuggestions'
 import type { TransitionHistoryIndex } from '~/utils/transitionHistory'
@@ -51,7 +51,6 @@ export function createSessionPlayback({
 	getTrackById,
 	getPlayableTracks
 }: SessionPlaybackDependencies) {
-	const trackSource = ref<LibraryTrack[] | null>(null)
 	const deckCount = ref(2)
 	const decks = ref<Deck[]>([createEmptyDeck(), createEmptyDeck()])
 	const currentSession = ref<LibraryPlayedTrackEntry[]>([])
@@ -97,9 +96,11 @@ export function createSessionPlayback({
 
 	function getAdjustedKey(deckIndex: number): number | null {
 		const deck = decks.value[deckIndex]
-		if (!deck?.loadedTrack || deck.loadedTrack.key === null) return null
+		if (!deck?.loadedTrack) return null
+		const key = parseKeyMode(deck.loadedTrack.key, deck.loadedTrack.mode)
+		if (!key) return null
 		const factor = 1 + (deck.pitch / 100) * (pitchRange.value / 100)
-		return adjustKey(deck.loadedTrack.key, factor)
+		return adjustKey(key.key, factor)
 	}
 
 	function getSuggestionsForDeck(
@@ -113,11 +114,7 @@ export function createSessionPlayback({
 		const playedIds = new Set(
 			currentSession.value.map((entry) => entry.track_id)
 		)
-		const playableTracks = trackSource.value
-			? trackSource.value.filter((track) => track.playable)
-			: getPlayableTracks()
-
-		return getTrackSuggestions(playableTracks, {
+		return getTrackSuggestions(getPlayableTracks(), {
 			targetBpm: getAdjustedBpm(deckIndex),
 			targetKey: getAdjustedKey(deckIndex),
 			sourceMode: sourceTrack.mode,
@@ -142,19 +139,13 @@ export function createSessionPlayback({
 		}
 	}
 
-	function setTrackSource(source: LibraryTrack[]) {
-		trackSource.value = source
-	}
-
 	function loadTrack(
 		trackId: string,
 		deckIndex: number,
 		matchTempo = false,
 		sourceDeckIndex: number | null = null
 	) {
-		const track = trackSource.value
-			? trackSource.value.find((candidate) => candidate.id === trackId)
-			: getTrackById(trackId)
+		const track = getTrackById(trackId)
 		if (!track) return
 
 		const deck = decks.value[deckIndex]
@@ -387,7 +378,6 @@ export function createSessionPlayback({
 		getAdjustedKey,
 		getSuggestionsForDeck,
 		initializeDecks,
-		setTrackSource,
 		loadTrack,
 		slideFader,
 		resetPitch,

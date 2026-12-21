@@ -348,6 +348,42 @@ describe('useLocalAudioAnalysis', () => {
 		expect(analysis.cacheWarning.value).toContain('IndexedDB blocked')
 	})
 
+	it('analyzes the counted candidate after ten unreadable files and retries errors only on scan', async () => {
+		const readTags = vi.fn(async (file: File) => {
+			if (file.name !== 'valid.mp3') throw new Error('Unreadable')
+			return missingTags
+		})
+		const fixture = createDependencyFixture({ readTags })
+		const { analysis } = await mountAnalysis(fixture.dependencies)
+		const valid = createFile('valid.mp3')
+		analysis.setFiles([
+			...Array.from({ length: 10 }, (_, i) => createFile(`broken-${i}.mp3`)),
+			valid
+		])
+		await analysis.scanMetadata()
+		expect(analysis.errorCount.value).toBe(10)
+		expect(analysis.analysisCandidateCount.value).toBe(1)
+		readTags.mockClear()
+
+		const batch = analysis.analyzeNextBatch(10)
+		await flushUntilWorkerPosted(fixture)
+		const worker = fixture.workers[0] as FakeWorker
+		worker.respond({
+			id: getPostedRequest(worker).id,
+			result: createAnalysis()
+		})
+		await batch
+		expect(analysis.batchTotal.value).toBe(1)
+		expect(readTags).toHaveBeenCalledExactlyOnceWith(valid)
+		expect(analysis.analysisCandidateCount.value).toBe(0)
+		expect(analysis.errorCount.value).toBe(10)
+
+		readTags.mockResolvedValue(completeTags)
+		await analysis.scanMetadata()
+		expect(analysis.batchTotal.value).toBe(10)
+		expect(analysis.errorCount.value).toBe(0)
+	})
+
 	it('decodes missing metadata and settles only the matching Worker success', async () => {
 		const fixture = createDependencyFixture()
 		const { analysis } = await mountAnalysis(fixture.dependencies)
@@ -533,6 +569,8 @@ describe('useLocalAudioAnalysis', () => {
 		const fixture = createDependencyFixture()
 		const { analysis } = await mountAnalysis(fixture.dependencies)
 		analysis.setFiles([createFile('worker-error.mp3')])
+		await analysis.scanMetadata()
+		expect(analysis.analysisCandidateCount.value).toBe(1)
 
 		const batch = analysis.analyzeNextBatch(1)
 		await flushUntilWorkerPosted(fixture)
@@ -547,6 +585,7 @@ describe('useLocalAudioAnalysis', () => {
 
 		expect(analysis.entries.value[0]?.status).toBe('error')
 		expect(analysis.entries.value[0]?.error).toBe('Analyzer failed')
+		expect(analysis.analysisCandidateCount.value).toBe(0)
 		expect(worker.terminate).not.toHaveBeenCalled()
 		await vi.advanceTimersByTimeAsync(30_000)
 		expect(worker.terminate).toHaveBeenCalledTimes(1)

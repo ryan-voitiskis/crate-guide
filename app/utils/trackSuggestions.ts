@@ -1,4 +1,4 @@
-import { adjustKey, scoreHarmony } from '~/utils/keyFunctions'
+import { adjustKey, parseKeyMode, scoreHarmony } from '~/utils/keyFunctions'
 import {
 	type TransitionHistoryIndex,
 	getTransitionHistoryBonus
@@ -100,22 +100,24 @@ function scoreCompatibility(
 		tempoScore = calculateTempoScore(track.bpm, targetBpm, pitchRange)
 	}
 
-	// Harmony scoring
+	// Pitch shifts can give the target a fractional key. Stored keys must be integers.
+	const candidate = parseKeyMode(track.key, track.mode)
 	if (
+		candidate &&
 		targetKey !== null &&
-		track.key !== null &&
-		sourceMode !== null &&
-		track.mode !== null
+		targetKey >= 0 &&
+		targetKey < 12 &&
+		(sourceMode === 0 || sourceMode === 1)
 	) {
 		// Adjust candidate key for pitch shift
 		const trackAdjustedKey =
 			targetBpm && track.bpm
-				? adjustKey(track.key, targetBpm / track.bpm)
-				: track.key
+				? adjustKey(candidate.key, targetBpm / track.bpm)
+				: candidate.key
 
 		const harmony = scoreHarmony(
 			{ key: targetKey, mode: sourceMode },
-			{ key: trackAdjustedKey, mode: track.mode }
+			{ key: trackAdjustedKey, mode: candidate.mode }
 		)
 		harmonyScore = harmony.harmonicAffinity ?? 0
 		keyCombination = harmony.keyCombination

@@ -23,7 +23,7 @@ const dialogOpen = computed({
 })
 
 const recordSchema = z.object({
-	title: z.string().min(1, 'Title is required').trim(),
+	title: z.string().trim().min(1, 'Title is required'),
 	year: z.string().refine(
 		(val) => {
 			if (val === '') return true

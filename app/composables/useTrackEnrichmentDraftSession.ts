@@ -7,10 +7,11 @@ import {
 	shallowRef,
 	watch
 } from 'vue'
-import type {
-	ReviewFilter,
-	TrackEnrichmentApplyAttempt,
-	TrackEnrichmentWorkflow
+import {
+	type ReviewFilter,
+	type TrackEnrichmentApplyAttempt,
+	type TrackEnrichmentWorkflow,
+	isTrackEnrichmentApplyComplete
 } from '~/composables/useTrackEnrichmentWorkflow'
 import type {
 	BrowserClaimedDraft,
@@ -1312,19 +1313,10 @@ export function useTrackEnrichmentDraftSession(
 		const { isCurrentOperation } = transition
 		try {
 			if (!isCurrentOperation()) return false
-			const summary = workflow.lastApplySummary.value
-			if (
-				!summary ||
-				summary.total <= 0 ||
-				summary.failed !== 0 ||
-				summary.remaining !== 0 ||
-				summary.succeeded !== summary.total ||
-				workflow.stagedRowIds.value.size !== 0
-			) {
-				return false
-			}
+			if (!isTrackEnrichmentApplyComplete(workflow)) return false
 			await flushSave()
-			if (!isCurrentOperation()) return false
+			if (!isCurrentOperation() || !isTrackEnrichmentApplyComplete(workflow))
+				return false
 			if (saveState.value === 'failed') return false
 			if (!(await deleteDraftForOperation(isCurrentOperation))) return false
 			return true
@@ -1346,15 +1338,20 @@ export function useTrackEnrichmentDraftSession(
 				if (!isCurrentOperation()) return
 			}
 			if (!base) return
-			const observationByOrdinal = new Map(
+			// Draft projection numbers the full review in source-index order.
+			// Skipped local files leave gaps in those original indices.
+			const sourceIndices = workflow.rows.value
+				.map((row) => row.source.index)
+				.sort((left, right) => left - right)
+			const observationBySourceIndex = new Map(
 				base.observations.map((observation) => [
-					observation.ordinal,
+					sourceIndices[observation.ordinal],
 					observation
 				])
 			)
 			const bindings = attempt.rows.flatMap(
 				({ row, intentKind, requested }) => {
-					const observation = observationByOrdinal.get(row.source.index)
+					const observation = observationBySourceIndex.get(row.source.index)
 					return observation && row.track
 						? [
 								{
@@ -1367,7 +1364,10 @@ export function useTrackEnrichmentDraftSession(
 						: []
 				}
 			)
-			if (bindings.length !== attempt.rows.length) {
+			if (
+				sourceIndices.length !== base.observations.length ||
+				bindings.length !== attempt.rows.length
+			) {
 				throw new Error('Draft outcome bindings no longer match the review.')
 			}
 			const mapped = mapTrackEnrichmentDraftBatchOutcome({
@@ -1375,6 +1375,7 @@ export function useTrackEnrichmentDraftSession(
 				outcome: attempt.outcome,
 				attemptedAt: attempt.attemptedAt
 			})
+			if (mapped.length === 0) return
 			const byBinding = new Map(
 				binding.partialOutcomes.map((outcome) => [
 					`${outcome.sourceFingerprint}\n${outcome.targetTrackId}`,
@@ -1401,14 +1402,15 @@ export function useTrackEnrichmentDraftSession(
 		}
 	}
 
+	// The workflow replaces both collections on every edit, including bulk staging.
 	watch(
-		() => [
-			workflow.rows.value,
-			[...workflow.stagedRowIds.value].sort().join('\n'),
-			workflow.selectedFilter.value,
-			density.value,
-			sortKey.value,
-			sortDirection.value
+		[
+			workflow.rows,
+			workflow.stagedRowIds,
+			workflow.selectedFilter,
+			density,
+			sortKey,
+			sortDirection
 		],
 		() => scheduleSave(),
 		{ flush: 'sync' }

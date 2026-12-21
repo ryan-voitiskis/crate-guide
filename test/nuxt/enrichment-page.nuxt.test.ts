@@ -1,6 +1,7 @@
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { type VueWrapper, flushPromises } from '@vue/test-utils'
+import { createMockTrack } from 'test/mocks/fixtures/tracks'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import EnrichmentPage from '~/components/enrichment/PageTrackEnrichment.vue'
 import type {
@@ -275,7 +276,7 @@ function createWorkflow(): WorkflowHarness {
 		doneRows: computed(() => []),
 		stagedRows: computed(() => rows.value),
 		blockedCount: computed(() => 0),
-		rowErrorCount: computed(() => 0),
+		rowErrorCount: computed(() => rows.value.filter((row) => row.error).length),
 		errorCount: computed(() => 0),
 		matchRate: computed(() => '100.0%'),
 		applyProgress: computed(() => 0),
@@ -304,7 +305,7 @@ function createWorkflow(): WorkflowHarness {
 		returnToSource: vi.fn(),
 		startAnotherSource: vi.fn(),
 		setRowStaged: vi.fn(),
-		setFilteredRowsStaged: vi.fn(),
+		setRowsStaged: vi.fn(),
 		clearStagedRows: vi.fn(),
 		openApplyReview: vi.fn(),
 		applyStagedRows: vi.fn().mockResolvedValue(undefined),
@@ -487,6 +488,13 @@ describe('enrichment page wiring', () => {
 		expect(workflow.parseFile).toHaveBeenCalledWith(selectedFile)
 		expect((input.element as HTMLInputElement).value).toBe('')
 
+		workflow.rows.value = [
+			{
+				...createRow(),
+				track: createMockTrack({ bpm: null }),
+				canFillBpm: true
+			}
+		]
 		workflow.currentStep.value = 2
 		await nextTick()
 		await vi.waitFor(() =>
@@ -508,7 +516,10 @@ describe('enrichment page wiring', () => {
 			'md:flex-1'
 		)
 		await wrapper.get('[data-testid="stage-all"]').trigger('click')
-		expect(workflow.setFilteredRowsStaged).toHaveBeenCalledWith(true)
+		expect(workflow.setRowsStaged).toHaveBeenCalledWith(
+			workflow.rows.value,
+			true
+		)
 		await wrapper.get('[data-testid="stage-row"]').trigger('click')
 		expect(workflow.setRowStaged).toHaveBeenCalledWith(
 			workflow.rows.value[0],
@@ -572,6 +583,33 @@ describe('enrichment page wiring', () => {
 		await vi.waitFor(() =>
 			expect(wrapper.find('[data-testid="source-panel"]').exists()).toBe(true)
 		)
+	})
+
+	it('offers review and draft recovery when a successful retry leaves an earlier error', async () => {
+		const { workflow, wrapper } = await mountPage([true, true])
+		workflow.currentStep.value = 3
+		workflow.stagedRowIds.value = new Set()
+		workflow.rows.value = [
+			{ ...createRow(), error: 'Original match could not be confirmed' },
+			{ ...createRow(), id: 'row-2', applied: true }
+		]
+		workflow.lastApplySummary.value = {
+			total: 1,
+			succeeded: 1,
+			failed: 0,
+			remaining: 0,
+			bpm: 1,
+			keyMode: 1,
+			evidence: 1,
+			evidenceOnly: 0
+		}
+		await nextTick()
+
+		expect(wrapper.text()).toContain('Enrichment needs attention')
+		expect(wrapper.text()).toContain('1 earlier update still needs review.')
+		expect(wrapper.text()).toContain('Review results')
+		expect(wrapper.text()).toContain('Keep for later')
+		expect(wrapper.text()).not.toContain('Use another source')
 	})
 
 	it('shows cancelled work as retryable and never discards an unsaved review', async () => {
@@ -641,6 +679,32 @@ describe('enrichment page wiring', () => {
 		expect(wrapper.find('[data-testid="review-table"]').exists()).toBe(false)
 		expect(wrapper.text()).toContain('No matches for this filter')
 		expect(workflow.rows.value).toHaveLength(1)
+	})
+
+	it('clears the previous search when reviewing failed results', async () => {
+		const { workflow, wrapper } = await mountPage([true, true])
+		workflow.currentStep.value = 2
+		await nextTick()
+		const search = 'input[aria-label="Filter enrichment matches"]'
+		await wrapper.get(search).setValue('something else')
+		expect(wrapper.text()).toContain('No matches for this filter')
+		workflow.lastApplySummary.value = {
+			total: 1,
+			succeeded: 0,
+			failed: 1,
+			remaining: 0,
+			bpm: 0,
+			keyMode: 0,
+			evidence: 0,
+			evidenceOnly: 0
+		}
+		vi.mocked(workflow.returnToReview).mockImplementationOnce(() => {
+			workflow.lastApplySummary.value = null
+		})
+		await nextTick()
+		await getButton(wrapper, 'Review results').trigger('click')
+		expect((wrapper.get(search).element as HTMLInputElement).value).toBe('')
+		expect(wrapper.find('[data-testid="review-table"]').exists()).toBe(true)
 	})
 
 	it('loads deterministic review rows supplied by the demo route', async () => {

@@ -1,5 +1,5 @@
 import type { TrackEnrichmentRow } from './trackEnrichment'
-import { canStageTrackEnrichmentRow } from './trackEnrichment'
+import { reviewedEnrichmentFields } from './trackEnrichmentScoring'
 
 export function isTrackEnrichmentEvidenceOnlyRow(
 	row: TrackEnrichmentRow
@@ -15,12 +15,7 @@ export function isTrackEnrichmentEvidenceOnlyRow(
 export function canStageTrackEnrichmentWorkflowRow(
 	row: TrackEnrichmentRow
 ): boolean {
-	if (canStageTrackEnrichmentRow(row)) return true
-	return Boolean(
-		isTrackEnrichmentEvidenceOnlyRow(row) &&
-		!row.applied &&
-		row.track?.updated_at
-	)
+	return reviewedEnrichmentFields(row) !== null
 }
 
 /**
@@ -70,6 +65,15 @@ export function classifyTrackEnrichmentRowBuckets(
 		const hasTrack = !!row.track
 		if (hasTrack) matched.push(row)
 		else unmatched.push(row)
+		if (checkChanged && changedRowIds.has(row.id)) changed.push(row)
+		if (row.stagingBlockedReason) blockedCount += 1
+		// Review results opens Needs review after a failed apply, even for
+		// previously ready and evidence-only rows.
+		if (row.error) {
+			review.push(row)
+			rowErrorCount += 1
+			continue
+		}
 		if (row.defaultStaged && !row.applied) ready.push(row)
 		if (
 			hasTrack &&
@@ -83,9 +87,6 @@ export function classifyTrackEnrichmentRowBuckets(
 			evidenceOnly.push(row)
 		}
 		if (row.applied || row.alreadyComplete) done.push(row)
-		if (checkChanged && changedRowIds.has(row.id)) changed.push(row)
-		if (row.stagingBlockedReason) blockedCount += 1
-		if (row.error) rowErrorCount += 1
 	}
 
 	return {
@@ -113,12 +114,13 @@ export function selectStagedTrackEnrichmentRows(
 		return { rows: staged, bpmCount, keyModeCount, evidenceOnlyCount }
 	}
 	for (const row of rows) {
-		if (!stagedRowIds.has(row.id) || !canStageTrackEnrichmentWorkflowRow(row))
-			continue
+		if (!stagedRowIds.has(row.id)) continue
+		const fields = reviewedEnrichmentFields(row)
+		if (!fields) continue
 		staged.push(row)
-		if (row.canFillBpm) bpmCount += 1
-		if (row.canFillKeyMode) keyModeCount += 1
-		if (isTrackEnrichmentEvidenceOnlyRow(row)) evidenceOnlyCount += 1
+		if (fields.bpm) bpmCount += 1
+		if (fields.keyMode) keyModeCount += 1
+		if (!fields.bpm && !fields.keyMode) evidenceOnlyCount += 1
 	}
 	return { rows: staged, bpmCount, keyModeCount, evidenceOnlyCount }
 }

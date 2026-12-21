@@ -102,14 +102,11 @@ export const useUserStore = defineStore('user', () => {
 	})
 	let profileOwnerId: string | null = null
 	let authenticationGeneration = 0
+	let latestProfileRead = 0
 
 	type AuthenticatedWork = {
 		userId: string
 		generation: number
-	}
-	type ProfileReadOutcome = {
-		didPublish: boolean
-		didRead: boolean
 	}
 	type AccountBoundMutationClient = Pick<
 		SupabaseClient<Database>,
@@ -138,16 +135,6 @@ export const useUserStore = defineStore('user', () => {
 		if (!userId) return null
 		const work = { userId, generation: authenticationGeneration }
 		return isCurrentWork(work) ? work : null
-	}
-
-	function publishProfileForWork(
-		work: AuthenticatedWork,
-		nextProfile: IdentityProfile | null
-	): boolean {
-		if (!isCurrentWork(work)) return false
-
-		profile.value = nextProfile
-		return true
 	}
 
 	function syncAccountDeletionState() {
@@ -640,39 +627,31 @@ export const useUserStore = defineStore('user', () => {
 		}
 	}
 
-	async function readProfileForWork(
-		work: AuthenticatedWork,
-		reportError: boolean
-	): Promise<ProfileReadOutcome> {
-		if (!isCurrentWork(work)) return { didPublish: false, didRead: false }
+	async function fetchProfileForWork(
+		work: AuthenticatedWork
+	): Promise<boolean> {
+		if (!isCurrentWork(work)) return false
+		// A startup read can finish after the same user connects Discogs.
+		const read = ++latestProfileRead
+		const isCurrentRead = () =>
+			read === latestProfileRead && isCurrentWork(work)
 		try {
 			const { data, error } = await supabase
 				.from('profiles')
 				.select(PROFILE_SAFE_COLUMNS)
 				.eq('id', work.userId)
 				.single()
-			if (!isCurrentWork(work)) return { didPublish: false, didRead: false }
+			if (!isCurrentRead()) return false
 			if (error) throw error
 			if (!data) throw new Error('Profile response was empty.')
-			return {
-				didPublish: publishProfileForWork(work, data as IdentityProfile),
-				didRead: true
-			}
+			profile.value = data
+			return true
 		} catch (e) {
-			if (!isCurrentWork(work)) return { didPublish: false, didRead: false }
-			if (reportError) {
-				console.error(e)
-				toast.error(`Error getting your profile.`, { duration: 30000 })
-			}
-			return { didPublish: false, didRead: false }
+			if (!isCurrentRead()) return false
+			console.error(e)
+			toast.error('Error getting your profile.', { duration: 30000 })
+			return false
 		}
-	}
-
-	async function fetchProfileForWork(
-		work: AuthenticatedWork
-	): Promise<boolean> {
-		const result = await readProfileForWork(work, true)
-		return result.didRead
 	}
 
 	async function fetchProfile(): Promise<boolean> {

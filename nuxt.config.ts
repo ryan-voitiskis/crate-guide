@@ -2,10 +2,8 @@
 import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath } from 'node:url'
 import { buildThemeBootstrapScript } from './app/utils/themeBootstrap'
-import { applyDeferredClientAssetPrefetchPolicy } from './scripts/check-client-bundle-budget.mjs'
 import { productionDependencyGuard } from './scripts/production-dependency-guard.mjs'
 import { validatePublicRuntimeConfig } from './scripts/runtime-config.mjs'
-import clientBundleBudget from './shared/config/clientBundleBudget.json'
 
 const publicRuntimeConfig = validatePublicRuntimeConfig()
 
@@ -23,7 +21,8 @@ export default defineNuxtConfig({
 	compatibilityDate: '2026-03-01',
 	hooks: {
 		'build:manifest'(manifest) {
-			applyDeferredClientAssetPrefetchPolicy(manifest, clientBundleBudget)
+			// Keep the public shell from downloading the entire workbench at idle.
+			for (const chunk of Object.values(manifest)) chunk.prefetch = false
 		}
 	},
 	future: {

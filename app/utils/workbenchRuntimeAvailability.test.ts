@@ -4,6 +4,7 @@ import { requiresCloudWorkbenchRuntime } from './workbenchRuntimeAvailability'
 describe('workbench runtime availability', () => {
 	it.each([
 		'/',
+		'/auth/discogs/capture-verifier',
 		'/records',
 		'/tracks',
 		'/crates',

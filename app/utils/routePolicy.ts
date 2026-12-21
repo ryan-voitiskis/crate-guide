@@ -16,6 +16,7 @@ const WORKBENCH: RoutePolicy = { ...PROTECTED, cloudWorkbench: true }
 
 const ROUTES: Readonly<Record<string, RoutePolicy>> = {
 	'/': WORKBENCH,
+	'/auth/discogs/capture-verifier': WORKBENCH,
 	'/crates': WORKBENCH,
 	'/enrichment': WORKBENCH,
 	'/records': WORKBENCH,

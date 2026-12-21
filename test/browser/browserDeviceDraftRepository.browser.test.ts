@@ -254,6 +254,69 @@ describe('browser device draft repository', () => {
 		})
 	})
 
+	it('never uses an old workspace revision to recover a missing draft revision', async () => {
+		const name = databaseName('legacy-workspace')
+		const repository = await openRepository(name)
+		const draft = draftFixture()
+		const database = await openBrowserLibraryDatabase({ databaseName: name })
+		try {
+			const workspace = {
+				id: IDENTITY.workspaceId,
+				repositoryId: IDENTITY.repositoryId,
+				repositoryRevision: 42
+			}
+			const seed = database.transaction(
+				BROWSER_LIBRARY_STORES.workspaces,
+				'readwrite'
+			)
+			seed.objectStore(BROWSER_LIBRARY_STORES.workspaces).put(workspace)
+			await transactionComplete(seed)
+
+			await expect(
+				repository.createDraftAndClaim(draft, 'owner', {
+					deviceRevision: 0,
+					draftRevision: null
+				})
+			).resolves.toMatchObject({ deviceRevision: 1 })
+
+			const remove = database.transaction(
+				BROWSER_LIBRARY_STORES.deviceDraftRepositories,
+				'readwrite'
+			)
+			remove
+				.objectStore(BROWSER_LIBRARY_STORES.deviceDraftRepositories)
+				.delete([IDENTITY.workspaceId, IDENTITY.repositoryId])
+			await transactionComplete(remove)
+
+			const missingRevision = {
+				code: 'corrupt',
+				path: '/deviceDraftRepository'
+			}
+			await expect(repository.listDrafts()).rejects.toMatchObject(
+				missingRevision
+			)
+			await expect(repository.readDraft(draft.id)).rejects.toMatchObject(
+				missingRevision
+			)
+			await expect(
+				repository.claimDraft(draft.id, 'other-owner', 42)
+			).rejects.toMatchObject(missingRevision)
+			const check = database.transaction(
+				BROWSER_LIBRARY_STORES.workspaces,
+				'readonly'
+			)
+			expect(
+				await requestResult(
+					check
+						.objectStore(BROWSER_LIBRARY_STORES.workspaces)
+						.get(IDENTITY.workspaceId)
+				)
+			).toEqual(workspace)
+		} finally {
+			database.close()
+		}
+	})
+
 	it('round-trips workflow drafts with explicit draft and device CAS', async () => {
 		const name = databaseName('round-trip')
 		const repository = await openRepository(name)

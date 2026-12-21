@@ -271,6 +271,44 @@ describe('Discogs transfer runner', () => {
 		expect(refresh).not.toHaveBeenCalled()
 	})
 
+	it('refreshes a retry that confirms a previous commit without inserting again', async () => {
+		const refresh = vi.fn(async () => true)
+		const failure = {
+			...createFailure({ stage: 'save', code: 'database_write_failed' }),
+			releaseId: 1
+		}
+		const result = await runDiscogsTransfer({
+			ownership: OWNERSHIP,
+			policy: createDiscogsRetryTransferPolicy({
+				failuresToRetry: [failure],
+				previousResults: { ...emptyResults(), failed: [failure] }
+			}),
+			isCurrentOwnership: () => true,
+			isCancellationRequested: () => false,
+			fetch: async () => ({
+				releases: [createMockDiscogsReleaseFull({ id: 1 })],
+				failed: [],
+				cancelled: false
+			}),
+			save: async () => ({
+				successful: 0,
+				failed: [],
+				confirmedReleaseIds: [1],
+				skipped: [
+					{ label: failure.label, releaseId: 1, reason: 'duplicate' as const }
+				]
+			}),
+			refresh,
+			persist: vi.fn(),
+			onEvent: vi.fn()
+		})
+		expect(result).toMatchObject({
+			refreshOutcome: 'succeeded',
+			terminal: { retrySummary: { recovered: 1 } }
+		})
+		expect(refresh).toHaveBeenCalledOnce()
+	})
+
 	it('retains retry-specific recovery accounting and summaries', async () => {
 		const unrelated = createFailure({
 			releaseId: 2,

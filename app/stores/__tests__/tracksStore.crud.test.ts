@@ -474,7 +474,206 @@ describe('tracksStore CRUD', () => {
 	})
 
 	describe('updateTracksBatch', () => {
-		it('returns ordered mixed statuses, rolls back failures, and suppresses per-row toasts', async () => {
+		const sizeRejection = {
+			data: null,
+			error: {
+				code: '22023',
+				message: 'Enrichment batch exceeds its request bounds.'
+			}
+		}
+
+		function acceptedBatch(args: BatchRpcArgs) {
+			return {
+				data: createBatchRpcData(args, (item) => ({
+					status: 'updated',
+					track: createMockOwnedTrack({ id: item.track_id, bpm: 128 })
+				})),
+				error: null
+			}
+		}
+
+		it('splits a confirmed oversized request with fresh identities and preserves input progress', async () => {
+			const store = createTracksStore()
+			const ids = ['a', 'dup', 'b', 'c', 'dup', 'd']
+			store.tracks = [...new Set(ids)].map((id) =>
+				createMockTrack({ id, bpm: null })
+			)
+			mockSupabaseClient.rpc.mockImplementation(
+				async (_name, args: BatchRpcArgs) =>
+					args.p_items.length > 2 ? sizeRejection : acceptedBatch(args)
+			)
+			const progress: string[] = []
+			const outcome = await store.updateTracksBatch(
+				ids.map((id) => createBatchUpdate(id)),
+				{
+					onProgress: (_count, _total, result) => progress.push(result.id)
+				}
+			)
+			const calls = mockSupabaseClient.rpc.mock.calls.map(
+				([, args]) => args as BatchRpcArgs
+			)
+			expect(
+				calls.map((call) => call.p_items.map((item) => item.track_id))
+			).toEqual([
+				['a', 'b', 'c', 'd'],
+				['a', 'b'],
+				['c', 'd']
+			])
+			expect(new Set(calls.map((call) => call.p_operation_id)).size).toBe(3)
+			expect(outcome.results.map((r) => r.operation?.operationId)).toEqual([
+				calls[1]!.p_operation_id,
+				undefined,
+				calls[1]!.p_operation_id,
+				calls[2]!.p_operation_id,
+				undefined,
+				calls[2]!.p_operation_id
+			])
+			expect(progress).toEqual(ids)
+			expect(store.getTrackById('d')?.bpm).toBe(128)
+			expect(mockQueryBuilder.limit).not.toHaveBeenCalled()
+		})
+
+		it('reports a single oversized item as invalid and continues with its sibling', async () => {
+			const store = createTracksStore()
+			store.tracks = ['a', 'b'].map((id) => createMockTrack({ id, bpm: null }))
+			mockSupabaseClient.rpc
+				.mockResolvedValueOnce(sizeRejection)
+				.mockResolvedValueOnce(sizeRejection)
+				.mockImplementationOnce(async (_name, args: BatchRpcArgs) =>
+					acceptedBatch(args)
+				)
+			const outcome = await store.updateTracksBatch(
+				store.tracks.map((track) => createBatchUpdate(track.id, { bpm: 128 }))
+			)
+			expect(outcome.results).toMatchObject([
+				{
+					status: 'invalid',
+					issue: { code: 'item_too_large' },
+					error: expect.stringContaining('upload limit')
+				},
+				{ status: 'updated' }
+			])
+			expect(store.getTrackById('a')?.bpm).toBeNull()
+			expect(store.getTrackById('b')?.bpm).toBe(128)
+			expect(mockSupabaseClient.rpc).toHaveBeenCalledTimes(3)
+		})
+
+		it('rolls back the unattempted split tail if receipt capacity is exhausted', async () => {
+			const store = createTracksStore()
+			store.tracks = ['a', 'b'].map((id) => createMockTrack({ id, bpm: null }))
+			mockSupabaseClient.rpc
+				.mockResolvedValueOnce(sizeRejection)
+				.mockResolvedValueOnce({
+					data: null,
+					error: { code: '54000' }
+				})
+			const outcome = await store.updateTracksBatch(
+				store.tracks.map((track) => createBatchUpdate(track.id, { bpm: 128 }))
+			)
+			expect(outcome.results).toMatchObject([
+				{ status: 'invalid', issue: { code: 'receipt_capacity' } },
+				{ status: 'unattempted', issue: { code: 'receipt_capacity' } }
+			])
+			expect(store.tracks.map((track) => track.bpm)).toEqual([null, null])
+			expect(mockSupabaseClient.rpc).toHaveBeenCalledTimes(2)
+		})
+
+		it.each([
+			[
+				'a different 22023',
+				{
+					data: null,
+					error: {
+						code: '22023',
+						message: 'Invalid enrichment operation identity.'
+					}
+				}
+			],
+			[
+				'a malformed response',
+				{ data: { version: 1, results: [] }, error: null }
+			]
+		] as const)(
+			'never splits after %s even if the replay returns a size error',
+			async (_reason, firstResponse) => {
+				const store = createTracksStore()
+				mockSupabaseClient.rpc
+					.mockResolvedValueOnce(firstResponse)
+					.mockResolvedValueOnce(sizeRejection)
+				const outcome = await store.updateTracksBatch([
+					createBatchUpdate('a'),
+					createBatchUpdate('b')
+				])
+				expect(mockSupabaseClient.rpc).toHaveBeenCalledTimes(2)
+				expect(mockSupabaseClient.rpc.mock.calls[1]).toEqual(
+					mockSupabaseClient.rpc.mock.calls[0]
+				)
+				expect(outcome.results.map((result) => result.status)).toEqual([
+					'unknown',
+					'unknown'
+				])
+				expect(mockQueryBuilder.limit).toHaveBeenCalledOnce()
+			}
+		)
+
+		it('keeps a deleted record out of delayed enrichment responses and the following refresh', async () => {
+			const store = createTracksStore()
+			const deleted = createMockOwnedTrack({
+				id: 'a',
+				record_id: 'removed',
+				bpm: 128
+			})
+			const kept = createMockOwnedTrack({
+				id: 'b',
+				record_id: 'kept',
+				bpm: 128
+			})
+			store.tracks = [
+				createMockTrack({ id: 'a', record_id: 'removed', bpm: null }),
+				createMockTrack({ id: 'b', record_id: 'kept', bpm: null })
+			]
+			mockQueryBuilder.limit.mockResolvedValueOnce({
+				data: [kept, deleted],
+				error: null
+			})
+			const response = createDeferred<undefined>()
+			mockSupabaseClient.rpc.mockImplementationOnce(
+				async (_name, args: BatchRpcArgs) => {
+					await response.promise
+					return {
+						data: createBatchRpcData(args, (item) => ({
+							status: 'updated',
+							track: item.track_id === 'a' ? deleted : kept
+						})),
+						error: null
+					}
+				}
+			)
+			const batch = store.updateTracksBatch(
+				[createBatchUpdate('a'), createBatchUpdate('b')],
+				{
+					onProgress: () => expect(store.getTrackById('a')).toBeUndefined()
+				}
+			)
+			await vi.waitFor(() =>
+				expect(mockSupabaseClient.rpc).toHaveBeenCalledOnce()
+			)
+			store.removeTracksByRecordId('removed')
+			response.resolve(undefined)
+			const outcome = await batch
+			expect(outcome.results).toMatchObject([
+				{
+					status: 'not_found',
+					issue: { code: 'not_found' },
+					operation: { ordinal: 0 }
+				},
+				{ status: 'updated' }
+			])
+			expect(mockQueryBuilder.limit).toHaveBeenCalledOnce()
+			expect(store.tracks.map((track) => track.id)).toEqual(['b'])
+		})
+
+		it('refreshes stale tracks once, preserves progress order, and suppresses per-row toasts', async () => {
 			const store = createTracksStore()
 			store.tracks = [
 				createMockTrack({ id: 'track-1', bpm: null }),
@@ -497,6 +696,14 @@ describe('tracksStore CRUD', () => {
 					error: null
 				})
 			)
+
+			mockQueryBuilder.limit.mockResolvedValueOnce({
+				data: [
+					createMockOwnedTrack({ id: 'track-2', key: 7, mode: 1 }),
+					createMockOwnedTrack({ id: 'track-1', bpm: 128 })
+				],
+				error: null
+			})
 
 			const progress: number[] = []
 			const outcome = await store.updateTracksBatch(
@@ -529,7 +736,8 @@ describe('tracksStore CRUD', () => {
 			expect(outcome.requiresReview).toBe(true)
 			expect(progress).toEqual([1, 2])
 			expect(store.getTrackById('track-1')?.bpm).toBe(128)
-			expect(store.getTrackById('track-2')?.key).toBeNull()
+			expect(store.getTrackById('track-2')?.key).toBe(7)
+			expect(mockQueryBuilder.limit).toHaveBeenCalledOnce()
 			expect(mockSupabaseClient.rpc).toHaveBeenCalledOnce()
 			expect(mockSupabaseClient.rpc).toHaveBeenCalledWith(
 				'persist_track_enrichment_batch',
@@ -746,47 +954,48 @@ describe('tracksStore CRUD', () => {
 			expect(mockSupabaseClient.rpc).not.toHaveBeenCalled()
 		})
 
-		it('stops before a future chunk when the account changes after settled progress', async () => {
-			const store = createTracksStore()
-			const sourceTracks = Array.from({ length: 101 }, (_, index) =>
-				createMockTrack({ id: `track-${index}`, bpm: null })
-			)
-			store.tracks = sourceTracks
-			mockSupabaseClient.rpc.mockImplementationOnce(
-				async (_name, args: BatchRpcArgs) => ({
-					data: createBatchRpcData(args, (item) => ({
-						status: 'updated',
-						track: createMockOwnedTrack({ id: item.track_id, bpm: 128 })
-					})),
-					error: null
-				})
-			)
+		it.each([
+			{ split: false, completedRows: 100 },
+			{ split: true, completedRows: 50 }
+		])(
+			'stops after $completedRows rows if the account changes during progress',
+			async ({ split, completedRows }) => {
+				const store = createTracksStore()
+				const sourceTracks = Array.from({ length: 101 }, (_, index) =>
+					createMockTrack({ id: `track-${index}`, bpm: null })
+				)
+				store.tracks = sourceTracks
+				if (split) mockSupabaseClient.rpc.mockResolvedValueOnce(sizeRejection)
+				mockSupabaseClient.rpc.mockImplementationOnce(
+					async (_name, args: BatchRpcArgs) => acceptedBatch(args)
+				)
 
-			const outcome = await store.updateTracksBatch(
-				sourceTracks.map((track) => createBatchUpdate(track.id)),
-				{
-					onProgress: (completed) => {
-						if (completed !== 100) return
-						store.clearTracks()
-						mockUserStore.supaUser = { id: 'user-b' }
-						store.tracks = [createMockTrack({ id: 'track-b' })]
+				const outcome = await store.updateTracksBatch(
+					sourceTracks.map((track) => createBatchUpdate(track.id)),
+					{
+						onProgress: (completed) => {
+							if (completed !== completedRows) return
+							store.clearTracks()
+							mockUserStore.supaUser = { id: 'user-b' }
+							store.tracks = [createMockTrack({ id: 'track-b' })]
+						}
 					}
-				}
-			)
+				)
 
-			expect(mockSupabaseClient.rpc).toHaveBeenCalledOnce()
-			expect(outcome.cancelled).toBe(true)
-			expect(
-				outcome.results
-					.slice(0, 100)
-					.every((result) => result.status === 'updated')
-			).toBe(true)
-			expect(outcome.results[100]).toMatchObject({
-				status: 'unattempted',
-				issue: { code: 'account_replaced' }
-			})
-			expect(store.tracks.map((track) => track.id)).toEqual(['track-b'])
-		})
+				expect(mockSupabaseClient.rpc).toHaveBeenCalledTimes(split ? 2 : 1)
+				expect(outcome.cancelled).toBe(true)
+				expect(
+					outcome.results
+						.slice(0, completedRows)
+						.every((result) => result.status === 'updated')
+				).toBe(true)
+				expect(outcome.results[completedRows]).toMatchObject({
+					status: 'unattempted',
+					issue: { code: 'account_replaced' }
+				})
+				expect(store.tracks.map((track) => track.id)).toEqual(['track-b'])
+			}
+		)
 
 		it('serializes a same-track manual edit after the batch reconciliation', async () => {
 			const response = createDeferred<{ data: unknown; error: null }>()

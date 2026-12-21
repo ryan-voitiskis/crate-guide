@@ -11,22 +11,6 @@ function matchesAnyPattern(file, patterns) {
 	return patterns.some((pattern) => file.includes(pattern))
 }
 
-export function applyDeferredClientAssetPrefetchPolicy(manifest, config) {
-	const assetPatterns = [
-		...(config.workerAssetPatterns ?? []),
-		...(config.wasmAssetPatterns ?? [])
-	]
-	for (const [moduleId, chunk] of Object.entries(manifest)) {
-		if (
-			(config.expectedLazyModules ?? []).includes(moduleId) ||
-			(typeof chunk.file === 'string' &&
-				matchesAnyPattern(chunk.file, assetPatterns))
-		) {
-			chunk.prefetch = false
-		}
-	}
-}
-
 function describeOwners(manifest, file) {
 	return Object.entries(manifest.modules)
 		.filter(([, module]) => module.file === file)

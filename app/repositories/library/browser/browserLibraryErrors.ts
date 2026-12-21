@@ -1,4 +1,3 @@
-import type { RepositoryConflictReason } from '../contracts'
 import type {
 	BrowserStorageHealth,
 	BrowserStorageHealthCode
@@ -32,14 +31,7 @@ export class BrowserStorageCodecError extends BrowserStorageError {
 }
 
 export type BrowserRepositoryConflictScope =
-	| 'catalog-revision'
-	| 'repository-revision'
-	| 'device-revision'
-	| 'draft-revision'
-	| 'draft-lease'
-	| 'workspace-exists'
-	| 'draft-kind'
-	| 'export-revision'
+	'device-revision' | 'draft-revision' | 'draft-lease' | 'draft-kind'
 
 export class BrowserRepositoryConflictError extends Error {
 	readonly code = 'conflict'
@@ -48,7 +40,7 @@ export class BrowserRepositoryConflictError extends Error {
 		public readonly scope: BrowserRepositoryConflictScope,
 		public readonly expected: number | null,
 		public readonly actual: number | null,
-		message = 'The Local library changed before this operation could commit.'
+		message = 'The device-local draft changed before this operation could commit.'
 	) {
 		super(message)
 		this.name = 'BrowserRepositoryConflictError'
@@ -58,31 +50,11 @@ export class BrowserRepositoryConflictError extends Error {
 export class BrowserRepositoryNotFoundError extends Error {
 	readonly code = 'not-found'
 
-	constructor(
-		public readonly entity:
-			| 'workspace'
-			| 'draft'
-			| 'record'
-			| 'track'
-			| 'crate'
-			| 'saved-set'
-			| 'cover'
-	) {
-		super(`The requested Local library ${entity} no longer exists.`)
+	readonly entity = 'draft'
+
+	constructor() {
+		super('The requested device-local draft no longer exists.')
 		this.name = 'BrowserRepositoryNotFoundError'
-	}
-}
-
-export class BrowserRepositoryDomainConflictError extends Error {
-	readonly code = 'domain-conflict'
-
-	constructor(
-		public readonly reason: RepositoryConflictReason,
-		public readonly current?: unknown,
-		options?: ErrorOptions
-	) {
-		super('The Local library command failed a domain precondition.', options)
-		this.name = 'BrowserRepositoryDomainConflictError'
 	}
 }
 
@@ -141,8 +113,7 @@ export function classifyBrowserStorageError(
 export function normalizeBrowserRepositoryError(error: unknown): Error {
 	if (
 		error instanceof BrowserRepositoryConflictError ||
-		error instanceof BrowserRepositoryNotFoundError ||
-		error instanceof BrowserRepositoryDomainConflictError
+		error instanceof BrowserRepositoryNotFoundError
 	) {
 		return error
 	}

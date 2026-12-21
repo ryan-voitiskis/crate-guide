@@ -40,7 +40,6 @@ const pageMocks = await vi.hoisted(async () => {
 			decks: [] as unknown[],
 			showHistory: false,
 			savedSets: [] as { id: string }[],
-			setTrackSource: () => undefined,
 			fetchSavedSets: (() => Promise.resolve()) as () => Promise<void>
 		},
 		discogsAuth: { isOAuthed: false }

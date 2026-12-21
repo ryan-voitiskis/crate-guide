@@ -208,6 +208,8 @@ function clickInFocusedRow(testId: string) {
 
 function handleKeydown(event: KeyboardEvent) {
 	if (!annotating.value || event.defaultPrevented) return
+	if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey)
+		return
 	if (isEditableTarget(event.target)) return
 
 	switch (event.key) {

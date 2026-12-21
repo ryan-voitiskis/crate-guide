@@ -5,6 +5,7 @@ import {
 	setupWorkbenchE2E,
 	signInViaForm
 } from './fixtures/authenticatedWorkbench'
+import { createDiscogsCallbackPage } from './fixtures/discogsCallback'
 import { createErrorAwarePage } from './fixtures/errorAwarePage'
 
 await setupWorkbenchE2E()
@@ -85,6 +86,42 @@ describe('Authentication navigation', () => {
 		await signInViaForm(page)
 		expect(new URL(page.url()).pathname).toBe('/')
 	})
+
+	it.each(['signed in', 'signed out'])(
+		'opens the collection picker on Records after a fresh Discogs callback while %s',
+		async (state) => {
+			const params = {
+				oauth_token: 'test-token',
+				oauth_verifier: 'test-verifier'
+			}
+			const callback = `/auth/discogs/capture-verifier?${new URLSearchParams(params)}`
+			const { page, exchanges } = await createDiscogsCallbackPage(
+				state === 'signed in' ? '/login' : callback
+			)
+
+			if (state === 'signed in') {
+				await signInViaForm(page)
+				await page.waitForLoadState('networkidle')
+				// Discogs returns in a new document, with no workbench stores loaded.
+				await page.goto(url(callback), { waitUntil: 'hydration' })
+				await page.waitForURL(url('/records'))
+			} else {
+				await page.waitForURL(
+					(current) =>
+						current.pathname === '/login' &&
+						current.searchParams.get('redirect') === callback
+				)
+				expect(exchanges).toEqual([])
+				await signInViaForm(page, '/records')
+			}
+
+			await page
+				.getByRole('dialog', { name: 'Choose a collection folder' })
+				.getByText('Test collection')
+				.waitFor()
+			expect(exchanges).toEqual([params])
+		}
+	)
 
 	it('redirects authenticated users away from /login', async () => {
 		const page = await createErrorAwarePage('/login')

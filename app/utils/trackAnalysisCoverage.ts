@@ -1,4 +1,5 @@
 import type { LibraryTrack } from '~~/shared/types/library'
+import { parseKeyMode } from './keyFunctions'
 
 type CoverageTrack = Pick<LibraryTrack, 'bpm' | 'key' | 'mode'>
 
@@ -20,7 +21,7 @@ export type TrackAnalysisCoverage = Readonly<{
 
 /**
  * Summarises how much of a track list has BPM and key in one pass. A key
- * counts only when both the pitch class and the mode are set.
+ * counts only when both the pitch class and the mode are valid.
  */
 export function summarizeTrackAnalysisCoverage(
 	tracks: readonly CoverageTrack[]
@@ -30,7 +31,7 @@ export function summarizeTrackAnalysisCoverage(
 	let withBpmAndKey = 0
 	for (const track of tracks) {
 		const hasBpm = track.bpm !== null
-		const hasKey = track.key !== null && track.mode !== null
+		const hasKey = parseKeyMode(track.key, track.mode) !== null
 		if (hasBpm) withBpm += 1
 		if (hasKey) withKey += 1
 		if (hasBpm && hasKey) withBpmAndKey += 1

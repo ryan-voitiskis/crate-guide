@@ -1,4 +1,4 @@
-import { type EffectScope, effectScope, nextTick, ref } from 'vue'
+import { type EffectScope, effectScope, nextTick, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrackEnrichmentApplyAttempt } from '~/composables/useTrackEnrichmentWorkflow'
@@ -13,6 +13,8 @@ import {
 	RekordboxXmlWorkerParseError
 } from '~/utils/rekordboxXmlWorkerClient'
 import type { TrackEnrichmentRow } from '~/utils/trackEnrichment'
+import { buildEnrichmentUpdate } from '~/utils/trackEnrichmentFeatures'
+import { buildEnrichmentRowsAsync } from '~/utils/trackEnrichmentReview'
 import type { DatabaseRecord, Track } from '~~/shared/types/supabase'
 import type {
 	TrackBatchUpdate,
@@ -347,6 +349,18 @@ const CANCELLED_BATCH_OUTCOME: TrackBatchUpdateOutcome = {
 	results: [],
 	cancelled: true,
 	requiresReview: false
+}
+
+function staleBatchResult(id = 'track-1'): TrackBatchUpdateResult {
+	return {
+		id,
+		status: 'stale',
+		success: false,
+		track: null,
+		issue: { code: 'stale_revision', message: 'Track changed' },
+		error: 'Track changed',
+		operation: null
+	}
 }
 
 describe('useTrackEnrichmentWorkflow', () => {
@@ -800,9 +814,173 @@ describe('useTrackEnrichmentWorkflow', () => {
 		workflow.returnToReview()
 		expect(workflow.workflowView.value).toBe('review')
 		expect(workflow.selectedFilter.value).toBe('review')
+		expect(workflow.filteredRows.value).toEqual([row])
 		workflow.rows.value = [createRow({ error: null })]
 		workflow.returnToReview()
 		expect(workflow.selectedFilter.value).toBe('done')
+	})
+
+	it('rematches a stale track and shows the actual retry fields before explicit re-staging', async () => {
+		const workflow = createWorkflow()
+		const original = createTrack({ key: 9, mode: 0 })
+		workflow.loadPreparedReview(
+			'library.xml',
+			await buildEnrichmentRowsAsync({
+				sources: [createSource()],
+				tracks: [original],
+				records: mockRecordsStore.records
+			})
+		)
+		expect(workflow.stagedBpmCount.value).toBe(1)
+		expect(workflow.stagedKeyModeCount.value).toBe(0)
+
+		// Another editor filled BPM and cleared the key before apply.
+		const current = createTrack({
+			bpm: 135,
+			updated_at: '2026-07-22T00:00:01.000Z'
+		})
+		mockTracksStore.tracks = [current]
+		workflowMocks.buildRows.mockImplementationOnce(buildEnrichmentRowsAsync)
+		workflowMocks.buildUpdate.mockImplementation(buildEnrichmentUpdate)
+		mockTracksStore.updateTracksBatch.mockResolvedValueOnce({
+			results: [staleBatchResult()],
+			cancelled: false,
+			requiresReview: true
+		})
+		await workflow.applyStagedRows()
+		expect(workflow.stagedRows.value).toEqual([])
+		workflow.returnToReview()
+		const retry = workflow.filteredRows.value[0]!
+		expect(retry).toMatchObject({
+			track: current,
+			canFillBpm: false,
+			canFillKeyMode: true,
+			defaultStaged: false,
+			hasConflict: true,
+			error: 'Track changed'
+		})
+		workflow.setRowStaged(retry, true)
+		expect(workflow.stagedBpmCount.value).toBe(0)
+		expect(workflow.stagedKeyModeCount.value).toBe(1)
+		mockTracksStore.updateTracksBatch.mockResolvedValueOnce({
+			results: [updatedBatchResult({ ...current, key: 9, mode: 0 })],
+			cancelled: false,
+			requiresReview: false
+		})
+		await workflow.applyStagedRows()
+		const [update] = mockTracksStore.updateTracksBatch.mock
+			.calls[1]![0] as TrackBatchUpdate[]
+		expect(update).toMatchObject({
+			expectedUpdatedAt: current.updated_at,
+			updates: { key: 9, mode: 0 },
+			preconditions: { bpmMustBeNull: false, keyModeMustBeNull: true }
+		})
+		expect(update!.updates).not.toHaveProperty('bpm')
+		expect(workflow.lastApplySummary.value).toMatchObject({
+			succeeded: 1,
+			bpm: 0,
+			keyMode: 1
+		})
+		expect(workflow.rowErrorCount.value).toBe(0)
+		expect(workflow.isStepComplete(3)).toBe(true)
+	})
+
+	it.each([
+		['unchanged stale revision', createTrack()],
+		['different target', createTrack({ id: 'another-track' })],
+		[
+			'new evidence-only intent',
+			createTrack({
+				bpm: 128,
+				key: 9,
+				mode: 0,
+				updated_at: '2026-07-22T00:00:01.000Z'
+			})
+		]
+	] as const)(
+		'blocks stale retries after a rematch with %s',
+		async (_reason, track) => {
+			const workflow = createWorkflow()
+			const original = createRow()
+			workflow.loadPreparedReview('library.xml', [original])
+			mockTracksStore.tracks = [track]
+			workflowMocks.buildRows.mockImplementationOnce(buildEnrichmentRowsAsync)
+			mockTracksStore.updateTracksBatch.mockResolvedValueOnce({
+				results: [staleBatchResult()],
+				cancelled: false,
+				requiresReview: true
+			})
+			await workflow.applyStagedRows()
+			workflow.returnToReview()
+			const failed = workflow.filteredRows.value[0]!
+			expect(failed.track).toBe(original.track)
+			expect(failed.stagingBlockedReason).toBeTruthy()
+			workflow.setRowStaged(failed, true)
+			workflow.setRowsStaged(workflow.filteredRows.value, true)
+			expect(workflow.stagedRows.value).toEqual([])
+		}
+	)
+
+	it('keeps successes and blocks uncertain rows if a rematch fails', async () => {
+		const workflow = createWorkflow()
+		const other = createTrack({ id: 'track-2' })
+		workflow.loadPreparedReview('library.xml', [
+			createRow(),
+			createRow({ id: 'row-2', track: other })
+		])
+		workflowMocks.buildRows.mockRejectedValueOnce(new Error('Matching failed'))
+		mockTracksStore.updateTracksBatch.mockResolvedValueOnce({
+			results: [staleBatchResult(), updatedBatchResult(other)],
+			cancelled: false,
+			requiresReview: true
+		})
+		await workflow.applyStagedRows()
+		expect(workflow.lastApplySummary.value).toMatchObject({
+			failed: 1,
+			succeeded: 1
+		})
+		expect(workflow.reviewRows.value[0]?.stagingBlockedReason).toBeTruthy()
+		expect(workflow.doneRows.value[0]?.applied).toBe(true)
+	})
+
+	it('keeps an unresolved row in review when only the retryable row succeeds', async () => {
+		const workflow = createWorkflow()
+		const retryable = createTrack({ id: 'track-2' })
+		workflow.loadPreparedReview('library.xml', [
+			createRow(),
+			createRow({ id: 'row-2', track: retryable })
+		])
+		mockTracksStore.updateTracksBatch.mockResolvedValueOnce({
+			results: [staleBatchResult(), failedBatchResult(retryable.id)],
+			cancelled: false,
+			requiresReview: true
+		})
+		await workflow.applyStagedRows()
+		workflow.returnToReview()
+		workflow.setRowsStaged(workflow.filteredRows.value, true)
+		expect(workflow.stagedRowIds.value).toEqual(new Set(['row-2']))
+
+		mockTracksStore.updateTracksBatch.mockResolvedValueOnce({
+			results: [updatedBatchResult(retryable)],
+			cancelled: false,
+			requiresReview: false
+		})
+		await workflow.applyStagedRows()
+
+		expect(workflow.lastApplySummary.value).toMatchObject({
+			succeeded: 1,
+			failed: 0,
+			remaining: 0
+		})
+		expect(workflow.stagedRowIds.value.size).toBe(0)
+		expect(workflow.isStepComplete(3)).toBe(false)
+		workflow.returnToReview()
+		expect(workflow.filteredRows.value).toEqual([
+			expect.objectContaining({
+				id: 'row-1',
+				stagingBlockedReason: expect.any(String)
+			})
+		])
 	})
 
 	it('loads a prepared review and stages only eligible defaults', () => {
@@ -893,10 +1071,31 @@ describe('useTrackEnrichmentWorkflow', () => {
 		workflow.setRowStaged(complete, true)
 		expect([...workflow.stagedRowIds.value]).toEqual(['complete'])
 
-		workflow.setFilteredRowsStaged(true)
+		workflow.setRowsStaged(workflow.filteredRows.value, true)
 		expect([...workflow.stagedRowIds.value]).toEqual(['complete', 'eligible'])
-		workflow.setFilteredRowsStaged(false)
+		workflow.setRowsStaged(workflow.filteredRows.value, false)
 		expect([...workflow.stagedRowIds.value]).toEqual(['complete'])
+	})
+
+	it('publishes one immutable selection per bulk edit and ignores unchanged or read-only requests', () => {
+		const workflow = createWorkflow()
+		const matches = Array.from({ length: 120 }, (_, index) =>
+			createRow({ id: String(index) })
+		)
+		workflow.loadPreparedReview('library.xml', matches)
+		const before = workflow.stagedRowIds.value
+		const changed = vi.fn()
+		const stop = watch(workflow.stagedRowIds, changed, { flush: 'sync' })
+		const selection = matches.slice(1)
+		workflow.setRowsStaged(selection, false)
+		expect(workflow.stagedRowIds.value).toEqual(new Set(['0']))
+		expect(before.size).toBe(120)
+		expect(changed).toHaveBeenCalledOnce()
+		workflow.setRowsStaged(selection, false)
+		workflow.setReviewReadOnly(true)
+		workflow.setRowsStaged(matches, true)
+		expect(changed).toHaveBeenCalledOnce()
+		stop()
 	})
 
 	it('never default-stages Evidence-only rows and applies them with no value-fill intent', async () => {
@@ -1130,7 +1329,7 @@ describe('useTrackEnrichmentWorkflow', () => {
 		)
 	})
 
-	it('records confirmed cancelled-batch results before updating only returned rows', async () => {
+	it('passes the full cancelled batch to the draft mapper and updates only attempted rows', async () => {
 		vi.useFakeTimers()
 		vi.setSystemTime(new Date('2026-07-23T04:05:00.000Z'))
 		const onApplyAttempt = vi.fn().mockResolvedValue(undefined)
@@ -1179,7 +1378,13 @@ describe('useTrackEnrichmentWorkflow', () => {
 				attemptedAt: '2026-07-23T04:05:00.000Z',
 				outcome: expect.objectContaining({
 					cancelled: true,
-					results: [expect.objectContaining({ id: 'track-first' })]
+					results: [
+						expect.objectContaining({ id: 'track-first', status: 'updated' }),
+						expect.objectContaining({
+							id: 'track-second',
+							status: 'unattempted'
+						})
+					]
 				})
 			})
 		)
@@ -1203,6 +1408,53 @@ describe('useTrackEnrichmentWorkflow', () => {
 		expect(toast.warning).toHaveBeenCalledWith(
 			'Applied 1 of 2. 1 remains to retry.'
 		)
+		workflow.returnToReview()
+		expect(workflow.selectedFilter.value).toBe('staged')
+		expect(workflow.filteredRows.value).toEqual([second])
+	})
+
+	it('keeps the unattempted split tail staged and passes all capacity results to the draft mapper', async () => {
+		const onApplyAttempt = vi.fn()
+		const workflow = createWorkflow({ onApplyAttempt })
+		const second = createRow({
+			id: 'row-2',
+			track: createTrack({ id: 'track-2' })
+		})
+		workflow.loadPreparedReview('library.xml', [createRow(), second])
+		const failure = {
+			success: false,
+			track: null,
+			issue: { code: 'receipt_capacity', message: 'Capacity exhausted' },
+			error: 'Capacity exhausted',
+			operation: null
+		} as const
+		const outcome: TrackBatchUpdateOutcome = {
+			cancelled: false,
+			requiresReview: false,
+			results: [
+				{ ...failure, id: 'track-1', status: 'invalid' },
+				{ ...failure, id: 'track-2', status: 'unattempted' }
+			]
+		}
+		mockTracksStore.updateTracksBatch.mockResolvedValueOnce(outcome)
+
+		await workflow.applyStagedRows()
+
+		expect(onApplyAttempt).toHaveBeenCalledWith(
+			expect.objectContaining({ outcome })
+		)
+		expect(workflow.lastApplySummary.value).toMatchObject({
+			total: 2,
+			succeeded: 0,
+			failed: 1,
+			remaining: 1
+		})
+		expect(workflow.stagedRows.value).toEqual([second])
+		workflow.returnToReview()
+		expect(workflow.selectedFilter.value).toBe('review')
+		expect(workflow.filteredRows.value).toEqual([
+			expect.objectContaining({ id: 'row-1', error: 'Capacity exhausted' })
+		])
 	})
 
 	it('ignores stale progress and results after the workflow is reset', async () => {

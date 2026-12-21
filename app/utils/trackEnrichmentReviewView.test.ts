@@ -18,6 +18,9 @@ function createRow(
 		source: {} as TrackEnrichmentRow['source'],
 		track: {
 			id: `track-${id}`,
+			bpm: null,
+			key: null,
+			mode: null,
 			updated_at: '2026-01-01T00:00:00.000Z'
 		} as TrackEnrichmentRow['track'],
 		record: null,
@@ -165,6 +168,24 @@ describe('classifyTrackEnrichmentRows', () => {
 		expect(view.matched.every((row) => rows.includes(row))).toBe(true)
 		expect(view.changed).toEqual([])
 		expect(view.staged.rows).toEqual([])
+	})
+
+	it('shows failures in Needs review even for ready or previously complete evidence-only rows', () => {
+		const rows = [
+			createRow('ready', { error: 'Stale revision' }),
+			createRow('evidence', {
+				defaultStaged: false,
+				alreadyComplete: true,
+				canFillBpm: false,
+				canFillKeyMode: false,
+				error: 'Rejected'
+			})
+		]
+		const view = classifyTrackEnrichmentRowBuckets(rows, new Set())
+		expect(view.review).toEqual(rows)
+		expect(view.rowErrorCount).toBe(2)
+		expect(view.ready).toEqual([])
+		expect(view.done).toEqual([])
 	})
 
 	it('keeps staging-independent buckets separate from staged selection', () => {

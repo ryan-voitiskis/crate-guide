@@ -191,6 +191,27 @@ describe('record details cover inspection', () => {
 		vi.unstubAllGlobals()
 	})
 
+	it('rejects a record title containing only spaces', async () => {
+		const { records } = await mountLifecycleDialog()
+		await getBody().get('input[name="title"]').setValue('   ')
+		await vi.waitFor(() =>
+			expect(getBody().text()).toContain('Title is required')
+		)
+		expect(findButton('Save Changes').attributes('disabled')).toBeDefined()
+		expect(records.updateRecordWithCover).not.toHaveBeenCalled()
+	})
+
+	it('keeps the artist editor open for a name containing only spaces', async () => {
+		await mountLifecycleDialog()
+		await getBody().get('button[aria-label="Edit artist"]').trigger('click')
+		await getBody().get('input[name="name"]').setValue('   ')
+		await getBody().get('button[aria-label="Save artist"]').trigger('click')
+		await vi.waitFor(() =>
+			expect(getBody().text()).toContain('Artist name is required.')
+		)
+		expect(getBody().find('input[name="name"]').exists()).toBe(true)
+	})
+
 	it('keeps the newest success when an older inspection finishes later', async () => {
 		const { wrapper } = await mountDialog()
 		const first = await chooseFile('first.png')

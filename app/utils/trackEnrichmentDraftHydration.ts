@@ -608,6 +608,12 @@ const DROPPED_CLASSIFICATIONS =
 		'no-longer-matching'
 	])
 
+const RESUMED_OUTCOME_ERRORS = {
+	review: 'Check the current track and evidence before retrying this update.',
+	rematch: 'Check the refreshed match before retrying this update.',
+	retry: 'The earlier update failed. Review the changes and try again.'
+}
+
 export async function hydrateTrackEnrichmentDraft(input: {
 	draft: TrackEnrichmentDraft
 	tracks: readonly Track[]
@@ -731,7 +737,16 @@ export async function hydrateTrackEnrichmentDraft(input: {
 			sourceLabel: draft.source.label,
 			matcherPolicyVersion: draft.versions.matcherPolicyVersion
 		})
-		if (disposition === 'done' && row) row.applied = true
+		// Restore unresolved attempts for completion checks and Needs review,
+		// without transferring an error to a different match or blocking a retry.
+		if (row?.track?.id === outcome.targetTrackId) {
+			if (disposition === 'done') {
+				row.applied = true
+			} else {
+				row.error =
+					row.stagingBlockedReason ?? RESUMED_OUTCOME_ERRORS[disposition]
+			}
+		}
 		hydratedOutcomeByBinding.set(binding, {
 			sourceFingerprint: outcome.sourceFingerprint,
 			targetTrackId: outcome.targetTrackId,

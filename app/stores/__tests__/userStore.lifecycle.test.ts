@@ -49,6 +49,34 @@ describe('userStore auth lifecycle and profile', () => {
 	afterEach(() => harness.dispose())
 
 	describe('authentication lifecycle', () => {
+		it.each(['old profile', 'error'])(
+			'ignores a late startup %s after the same user connects Discogs',
+			async (response) => {
+				const startup = createDeferred<{ data: Profile; error: null }>()
+				const connected = createMockProfile({
+					id: 'test-user-id',
+					discogs_username: 'collector'
+				})
+				mockQueryBuilder.single
+					.mockReturnValueOnce(startup.promise)
+					.mockResolvedValueOnce({ data: connected, error: null })
+				const store = createUserStore({ preserveLifecycleCalls: true })
+
+				await expect(store.fetchProfile()).resolves.toBe(true)
+				expect(store.profile).toEqual(connected)
+
+				if (response === 'error') startup.reject(new Error('Startup failed'))
+				else
+					startup.resolve({
+						data: createMockProfile({ id: connected.id }),
+						error: null
+					})
+				await drainLifecycleTasks()
+				expect(store.profile).toEqual(connected)
+				expect(mockToast.error).not.toHaveBeenCalled()
+			}
+		)
+
 		it('clears profile and ignores a stale profile response after sign-out', async () => {
 			const profileRequest = createDeferred<{
 				data: Profile

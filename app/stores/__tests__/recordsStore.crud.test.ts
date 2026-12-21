@@ -2,8 +2,10 @@ import {
 	createMockLibraryRecord as createDomainRecord,
 	createMockRecord
 } from 'test/mocks/fixtures/records'
+import { createMockTrack } from 'test/mocks/fixtures/tracks'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodeLibraryRecordRow } from '~/repositories/library/codecs/supabaseLibraryCodecs'
+import { useTracksStore } from '../tracksStore'
 import {
 	cleanupResponse,
 	createDeferred,
@@ -14,7 +16,6 @@ import {
 	mockStorageBucket,
 	mockSupabaseClient,
 	mockToast,
-	mockTracksStore,
 	mockUserStore,
 	resetRecordsStoreHarness,
 	successfulRemovalResponse
@@ -38,12 +39,27 @@ describe('recordsStore CRUD', () => {
 			expect(mockSupabaseClient.rpc).not.toHaveBeenCalled()
 		})
 
-		it('imports a manual record with tracks and refreshes local data', async () => {
+		it('reads back only the created record and its tracks, preserving the existing library', async () => {
 			const store = createRecordsStore()
+			const tracks = useTracksStore()
+			const existing = createDomainRecord({ id: 'existing-record' })
+			const existingTrack = createMockTrack({
+				id: 'existing-track',
+				record_id: existing.id
+			})
+			store.records = [existing]
+			tracks.tracks = [existingTrack]
 			const createdRecord = createMockRecord({
 				id: 'manual-record-id',
 				title: 'Manual Record'
 			})
+			const createdTracks = ['track-b', 'track-a'].map((id) =>
+				createMockTrack({
+					id,
+					record_id: createdRecord.id,
+					created_at: '2020-01-01T00:00:00Z'
+				})
+			)
 
 			mockSupabaseClient.rpc.mockResolvedValue({
 				data: {
@@ -53,8 +69,15 @@ describe('recordsStore CRUD', () => {
 				},
 				error: null
 			})
+			mockQueryBuilder.single.mockResolvedValue({
+				data: createdRecord,
+				error: null
+			})
 			mockQueryBuilder.limit.mockResolvedValue({
-				data: [createdRecord],
+				data: createdTracks.map((track) => ({
+					...track,
+					user_id: createdRecord.user_id
+				})),
 				error: null
 			})
 
@@ -113,12 +136,24 @@ describe('recordsStore CRUD', () => {
 					]
 				}
 			)
-			expect(mockTracksStore.fetchAllTracks).toHaveBeenCalled()
-			expect(result?.id).toBe('manual-record-id')
-			expect(store.records[0]!.id).toBe('manual-record-id')
+			expect(mockSupabaseClient.from.mock.calls).toEqual([
+				['records'],
+				['tracks']
+			])
+			expect(mockQueryBuilder.eq.mock.calls).toEqual([
+				['user_id', createdRecord.user_id],
+				['id', createdRecord.id],
+				['user_id', createdRecord.user_id],
+				['record_id', createdRecord.id]
+			])
+			expect(result).toEqual(decodeLibraryRecordRow(createdRecord).row)
+			expect(store.getRecordById(existing.id)).toBe(existing)
+			expect(store.getRecordById(createdRecord.id)).toBe(result)
+			expect(tracks.tracks).toEqual([existingTrack, ...createdTracks])
+			expect(mockToast.warning).not.toHaveBeenCalled()
 		})
 
-		it('starts a post-commit traversal after an older manual-create fetch', async () => {
+		it('keeps a manual creation when older record and track lists finish later', async () => {
 			const oldResponse = createDeferred<{
 				data: DatabaseRecord[]
 				error: null
@@ -127,9 +162,21 @@ describe('recordsStore CRUD', () => {
 				id: 'manual-record-id',
 				title: 'Authoritative manual record'
 			})
+			const createdTrack = createMockTrack({
+				id: 'created-track',
+				record_id: createdRecord.id
+			})
+			mockQueryBuilder.single.mockResolvedValueOnce({
+				data: createdRecord,
+				error: null
+			})
 			mockQueryBuilder.limit
 				.mockReturnValueOnce(oldResponse.promise)
-				.mockResolvedValueOnce({ data: [createdRecord], error: null })
+				.mockReturnValueOnce(oldResponse.promise)
+				.mockResolvedValueOnce({
+					data: [{ ...createdTrack, user_id: createdRecord.user_id }],
+					error: null
+				})
 			mockSupabaseClient.rpc.mockResolvedValue({
 				data: {
 					success: true,
@@ -139,35 +186,88 @@ describe('recordsStore CRUD', () => {
 				error: null
 			})
 			const store = createRecordsStore()
+			const tracks = useTracksStore()
 			const oldFetch = store.fetchAllRecords()
-			await vi.waitFor(() =>
-				expect(mockQueryBuilder.limit).toHaveBeenCalledOnce()
-			)
-
-			const creation = store.createRecordWithTracks({
-				title: 'Manual record',
-				tracks: [{ title: 'Track' }]
-			})
-			await vi.waitFor(() =>
-				expect(mockSupabaseClient.rpc).toHaveBeenCalledOnce()
-			)
-			expect(mockQueryBuilder.limit).toHaveBeenCalledOnce()
-
-			oldResponse.resolve({ data: [], error: null })
-			await expect(oldFetch).resolves.toBe(true)
+			const oldTracksFetch = tracks.fetchAllTracks()
 			await vi.waitFor(() =>
 				expect(mockQueryBuilder.limit).toHaveBeenCalledTimes(2)
 			)
-			const expectedRecord = decodeLibraryRecordRow(createdRecord).row
-			await expect(creation).resolves.toEqual(expectedRecord)
 
-			expect(store.records.filter(({ id }) => id === createdRecord.id)).toEqual(
-				[expectedRecord]
-			)
-			expect(mockTracksStore.fetchAllTracks).toHaveBeenCalledWith({
-				fresh: true
+			const creation = await store.createRecordWithTracks({
+				title: 'Manual record',
+				tracks: [{ title: 'Track' }]
 			})
+			const expectedRecord = decodeLibraryRecordRow(createdRecord).row
+			expect(creation).toEqual(expectedRecord)
+			expect(tracks.tracks).toEqual([createdTrack])
+
+			oldResponse.resolve({ data: [], error: null })
+			await expect(oldFetch).resolves.toBe(true)
+			await expect(oldTracksFetch).resolves.toBe(true)
+			expect(store.records).toEqual([expectedRecord])
+			expect(tracks.tracks).toEqual([createdTrack])
 		})
+
+		it.each(['record', 'track'] as const)(
+			'does not restore a deleted %s after a refresh confirms the deletion during manual readback',
+			async (deleted) => {
+				const store = createRecordsStore()
+				const tracks = useTracksStore()
+				const record = createMockRecord()
+				const track = {
+					...createMockTrack({ record_id: record.id }),
+					user_id: record.user_id
+				}
+				const readback = createDeferred<{
+					data: (typeof track)[]
+					error: null
+				}>()
+				mockSupabaseClient.rpc.mockResolvedValueOnce({
+					data: { success: true, record_id: record.id, tracks_inserted: 1 },
+					error: null
+				})
+				mockQueryBuilder.single.mockResolvedValueOnce({
+					data: record,
+					error: null
+				})
+				mockQueryBuilder.limit.mockReturnValueOnce(readback.promise)
+				const creation = store.createRecordWithTracks({
+					title: record.title,
+					tracks: [{ title: track.title }]
+				})
+				await vi.waitFor(() =>
+					expect(mockQueryBuilder.limit).toHaveBeenCalledOnce()
+				)
+
+				// Another refresh can expose the committed rows before the targeted read finishes.
+				mockQueryBuilder.limit
+					.mockResolvedValueOnce({ data: [record], error: null })
+					.mockResolvedValueOnce({ data: [track], error: null })
+				await expect(store.fetchAllRecords()).resolves.toBe(true)
+				await expect(tracks.fetchAllTracks()).resolves.toBe(true)
+				if (deleted === 'record') {
+					await expect(
+						store.removeRecordFromCollection(record.id)
+					).resolves.toBe(true)
+					tracks.removeTracksByRecordId(record.id)
+					await expect(store.fetchAllRecords()).resolves.toBe(true)
+				} else {
+					mockQueryBuilder.single.mockResolvedValueOnce({
+						data: { id: track.id, user_id: record.user_id },
+						error: null
+					})
+					await expect(tracks.deleteTrack(track.id)).resolves.toBe(true)
+				}
+				await expect(tracks.fetchAllTracks()).resolves.toBe(true)
+				readback.resolve({ data: [track], error: null })
+
+				const expected =
+					deleted === 'record' ? null : decodeLibraryRecordRow(record).row
+				await expect(creation).resolves.toEqual(expected)
+				expect(store.records).toEqual(expected ? [expected] : [])
+				expect(tracks.tracks).toEqual([])
+			}
+		)
 
 		it('returns committed manual creation when presentation refresh fails', async () => {
 			const consoleError = vi
@@ -181,11 +281,10 @@ describe('recordsStore CRUD', () => {
 				},
 				error: null
 			})
-			mockQueryBuilder.limit.mockResolvedValue({
+			mockQueryBuilder.single.mockResolvedValue({
 				data: null,
 				error: new Error('Refresh failed')
 			})
-			mockTracksStore.fetchAllTracks.mockResolvedValueOnce(false)
 			const store = createRecordsStore()
 
 			try {
@@ -199,6 +298,7 @@ describe('recordsStore CRUD', () => {
 					title: 'Manual record'
 				})
 				expect(store.getRecordById('manual-record-id')).toEqual(result)
+				expect(mockSupabaseClient.from.mock.calls).toEqual([['records']])
 				expect(mockToast.success).toHaveBeenCalledWith(
 					'Record created successfully.'
 				)
@@ -211,6 +311,68 @@ describe('recordsStore CRUD', () => {
 			} finally {
 				consoleError.mockRestore()
 			}
+		})
+
+		it('keeps the canonical record but rejects tracks from another record', async () => {
+			const record = createMockRecord()
+			mockSupabaseClient.rpc.mockResolvedValue({
+				data: { success: true, record_id: record.id, tracks_inserted: 1 },
+				error: null
+			})
+			mockQueryBuilder.single.mockResolvedValue({ data: record, error: null })
+			mockQueryBuilder.limit.mockResolvedValue({
+				data: [
+					{
+						...createMockTrack({ record_id: 'other-record' }),
+						user_id: record.user_id
+					}
+				],
+				error: null
+			})
+			const result = await createRecordsStore().createRecordWithTracks({
+				title: 'Manual record',
+				tracks: [{ title: 'Track' }]
+			})
+
+			expect(result).toEqual(decodeLibraryRecordRow(record).row)
+			expect(useTracksStore().tracks).toEqual([])
+			expect(mockToast.warning).toHaveBeenCalledOnce()
+		})
+
+		it('drops both reads when the account changes after the write', async () => {
+			const record = createMockRecord()
+			const read = createDeferred<{ data: DatabaseRecord; error: null }>()
+			mockSupabaseClient.rpc.mockResolvedValue({
+				data: { success: true, record_id: record.id, tracks_inserted: 1 },
+				error: null
+			})
+			mockQueryBuilder.single.mockReturnValueOnce(read.promise)
+			mockQueryBuilder.limit.mockResolvedValue({
+				data: [
+					{
+						...createMockTrack({ record_id: record.id }),
+						user_id: record.user_id
+					}
+				],
+				error: null
+			})
+			const store = createRecordsStore()
+			const pending = store.createRecordWithTracks({
+				title: 'Manual record',
+				tracks: [{ title: 'Track' }]
+			})
+			await vi.waitFor(() =>
+				expect(mockQueryBuilder.limit).toHaveBeenCalledOnce()
+			)
+			store.clearRecords()
+			useTracksStore().clearTracks()
+			mockUserStore.supaUser = { id: 'other-user' }
+			read.resolve({ data: record, error: null })
+
+			await expect(pending).resolves.toBeNull()
+			expect(store.records).toEqual([])
+			expect(useTracksStore().tracks).toEqual([])
+			expect(mockToast.success).not.toHaveBeenCalled()
 		})
 
 		it('returns null on RPC error', async () => {
@@ -266,7 +428,7 @@ describe('recordsStore CRUD', () => {
 
 			await expect(creation).resolves.toBeNull()
 			expect(mockSupabaseClient.from).not.toHaveBeenCalled()
-			expect(mockTracksStore.fetchAllTracks).not.toHaveBeenCalled()
+			expect(useTracksStore().tracks).toEqual([])
 			expect(store.records.map((record) => record.id)).toEqual(['record-b'])
 			expect(mockToast.success).not.toHaveBeenCalled()
 		})
