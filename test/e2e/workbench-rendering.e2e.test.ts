@@ -1,5 +1,7 @@
 import { url } from '@nuxt/test-utils/e2e'
 import { describe, expect, it } from 'vitest'
+import type { useSessionStore } from '../../app/stores/sessionStore'
+import type { useTracksStore } from '../../app/stores/tracksStore'
 import renderingBudget from '../../shared/config/workbenchRenderingBudget.json'
 import {
 	mockAuthenticatedSupabase,
@@ -508,14 +510,121 @@ async function waitForRecordInFirstVisibleRow(
 	)
 }
 
+async function openSeededWorkbench() {
+	const page = await createErrorAwarePage('/login')
+	await page.setViewportSize(renderingBudget.viewports.desktop)
+	await mockAuthenticatedSupabase(page)
+	await signInViaForm(page)
+	await waitForWorkbenchShell(page)
+	await installDeferredCoverSigner(page)
+	return page
+}
+
 describe('workbench rendering structural budgets', () => {
+	it('reuses playable tracks on pitch input and refreshes only the live deck on library edits', async () => {
+		const page = await openSeededWorkbench()
+		const { records, tracks } = renderingBudget.corpora
+		await seedRecords(page, records)
+		await seedTracks(page, tracks, records)
+
+		const result = await page.evaluate(async () => {
+			type Stores = {
+				get(id: 'session'): ReturnType<typeof useSessionStore>
+				get(id: 'tracks'): ReturnType<typeof useTracksStore>
+			}
+			const stores = (
+				window as Window & { useNuxtApp(): { $pinia: { _s: Stores } } }
+			).useNuxtApp().$pinia._s
+			const library = stores.get('tracks')
+			const session = stores.get('session')
+			const frame = () =>
+				new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+			// Count visits to an excluded track. Filtering again on every pitch
+			// change reads it even though it can never be a suggestion.
+			let visits = 0
+			const rows = [...library.tracks]
+			rows[0] = {
+				...rows[0]!,
+				get playable() {
+					visits++
+					return false
+				}
+			}
+			library.$patch({ tracks: rows })
+			const source = rows[140]!
+			session.loadTrack(source.id, 0)
+			await frame()
+			const input = document.querySelector<HTMLInputElement>(
+				'input[aria-label="Pitch adjustment"]'
+			)!
+			const initialVisits = visits
+			for (const pitch of [-50, 0, 50]) {
+				input.valueAsNumber = pitch
+				input.dispatchEvent(new Event('input', { bubbles: true }))
+				await frame()
+			}
+			const extraVisits = visits - initialVisits
+			const updated = { ...source, bpm: 145, key: -1, title: 'Updated' }
+			library.$patch({
+				tracks: rows.map((track) => (track.id === source.id ? updated : track))
+			})
+			await frame()
+			const deck = session.decks[0]!
+			const live = {
+				title: deck.loadedTrack?.title,
+				bpm: deck.loadedTrack?.bpm,
+				key: session.getAdjustedKey(0),
+				pitch: deck.pitch
+			}
+			library.$patch({ tracks: rows.filter((track) => track.id !== source.id) })
+			await frame()
+			const result = {
+				initialVisits,
+				extraVisits,
+				live,
+				unloaded: deck.loadedTrack === null,
+				history: [...session.currentSession]
+			}
+			session.clearSession()
+			return result
+		})
+
+		expect(result.initialVisits).toBeGreaterThan(0)
+		expect(result.extraVisits).toBe(0)
+		expect(result.live).toEqual({
+			title: 'Updated',
+			bpm: 145,
+			key: null,
+			pitch: 50
+		})
+		expect(result.unloaded).toBe(true)
+		expect(result.history).toMatchObject([
+			{ adjusted_bpm: 126, track_title: 'Track 00140' }
+		])
+	})
+
+	it('routes slash to Records search without stealing it from manual entry', async () => {
+		const page = await openSeededWorkbench()
+		await navigateWorkbench(page, '/records')
+		await seedRecords(page, 2)
+		await page.keyboard.press('/')
+		const search = page.locator('[data-records-search-input]')
+		expect(
+			await search.evaluate((input) => document.activeElement === input)
+		).toBe(true)
+		const command = page.getByLabel('Search workspace destinations')
+		expect(await command.isVisible()).toBe(false)
+		await page.getByRole('button', { name: 'Add manually' }).click()
+		const artist = page.locator('#manual-record-artist')
+		await artist.pressSequentially('AC/DC')
+		await nextFrames(page)
+		expect(await artist.inputValue()).toBe('AC/DC')
+		expect(await search.inputValue()).toBe('')
+		expect(await command.isVisible()).toBe(false)
+	})
+
 	it('bounds records and tracks in the supported real-browser viewports', async () => {
-		const page = await createErrorAwarePage('/login')
-		await page.setViewportSize(renderingBudget.viewports.desktop)
-		await mockAuthenticatedSupabase(page)
-		await signInViaForm(page)
-		await waitForWorkbenchShell(page)
-		await installDeferredCoverSigner(page)
+		const page = await openSeededWorkbench()
 		await navigateWorkbench(page, '/records')
 		await installLongTaskObserver(page)
 

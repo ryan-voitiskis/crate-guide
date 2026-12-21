@@ -44,6 +44,20 @@ describe('summarizeTrackAnalysisCoverage', () => {
 		)
 	})
 
+	it('counts out-of-range keys and modes as missing annotations', () => {
+		expect(
+			summarizeTrackAnalysisCoverage([
+				track(124, 12, 1),
+				track(124, 3, 2),
+				track(124, -1, 0)
+			])
+		).toMatchObject({
+			withKey: 0,
+			missingAnalysis: 3,
+			percentWithBpmAndKey: 0
+		})
+	})
+
 	it('floors the percentage so an incomplete library never reads 100%', () => {
 		const tracks = [
 			...Array.from({ length: 199 }, () => track(120, 1, 1)),

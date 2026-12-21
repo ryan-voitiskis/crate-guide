@@ -11,6 +11,7 @@ import {
 	Tag,
 	X
 } from '@lucide/vue'
+import { parseKeyMode } from '~/utils/keyFunctions'
 import type { LibraryRecord, LibraryTrack } from '~~/shared/types/library'
 
 const props = withDefaults(
@@ -37,19 +38,18 @@ const artists = computed(() =>
 		.join(', ')
 )
 
-const formattedKey = computed(() => {
-	if (props.track.key === null || props.track.mode === null) return '—'
-	return getFormattedKeyString(
-		props.track.key,
-		props.track.mode,
-		preferences.currentKeyFormat,
-		'short'
-	)
-})
-
-const keyColour = computed(() => {
-	if (props.track.key === null || props.track.mode === null) return undefined
-	return getKeyColour(props.track.key, props.track.mode)
+const keyDisplay = computed(() => {
+	const pair = parseKeyMode(props.track.key, props.track.mode)
+	if (!pair) return null
+	return {
+		label: getFormattedKeyString(
+			pair.key,
+			pair.mode,
+			preferences.currentKeyFormat,
+			'short'
+		),
+		colour: getKeyColour(pair.key, pair.mode)
+	}
 })
 </script>
 
@@ -126,9 +126,9 @@ const keyColour = computed(() => {
 					</p>
 					<p
 						class="mt-1 font-mono text-sm font-semibold"
-						:style="{ color: keyColour }"
+						:style="{ color: keyDisplay?.colour }"
 					>
-						{{ formattedKey }}
+						{{ keyDisplay?.label ?? '—' }}
 					</p>
 				</div>
 				<div class="px-1 py-2">
@@ -212,7 +212,7 @@ const keyColour = computed(() => {
 				</Badge>
 				<Badge variant="outline" class="gap-1 font-mono text-[10px]">
 					<KeyRound class="size-3" />
-					{{ track.key === null ? 'NO KEY' : 'KEY SET' }}
+					{{ keyDisplay ? 'KEY SET' : 'NO KEY' }}
 				</Badge>
 			</div>
 

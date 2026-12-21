@@ -188,6 +188,7 @@ export function getCamelotString(pitchClass: number, mode: number): string {
 }
 
 export function getKeyColour(pitchClass: number, mode: number): string {
+	if (!parseKeyMode(pitchClass, mode)) return ''
 	return mode === 0 ? getMinorColour(pitchClass) : getMajorColour(pitchClass)
 }
 
@@ -217,6 +218,7 @@ export function getFormattedKeyString(
 	keyFormat: KeyFormat,
 	style: 'short' | 'long' = 'long'
 ): string {
+	if (!parseKeyMode(pitchClass, mode)) return '—'
 	if (keyFormat === 'camelot') return getCamelotString(pitchClass, mode)
 	return style === 'short'
 		? getKeyStringShort(pitchClass, mode)
@@ -306,18 +308,9 @@ export function createKeyComposite(
 	key: number | null,
 	mode: number | null
 ): string {
-	if (key === null || mode === null) return 'none'
-	if (
-		!Number.isInteger(key) ||
-		!Number.isInteger(mode) ||
-		key < 0 ||
-		key > 11 ||
-		mode < 0 ||
-		mode > 1
-	) {
-		return 'none'
-	}
-	return `${mode}${key.toString().padStart(2, '0')}`
+	const pair = parseKeyMode(key, mode)
+	if (!pair) return 'none'
+	return `${pair.mode}${pair.key.toString().padStart(2, '0')}`
 }
 
 const PITCH_CLASS_BY_NOTE: Readonly<Record<string, number>> = {

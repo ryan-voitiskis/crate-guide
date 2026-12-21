@@ -137,7 +137,6 @@ function seedDemoPinia(pinia: Pinia): Promise<void> {
 		}
 
 		session.initializeDecks(2)
-		session.setTrackSource(tracks.tracks)
 		const demoDecks = session.decks.map((deck, index) => ({
 			...deck,
 			loadedTrack:

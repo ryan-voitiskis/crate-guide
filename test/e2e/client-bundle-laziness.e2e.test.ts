@@ -13,6 +13,7 @@ import {
 import { createErrorAwarePage } from './fixtures/errorAwarePage'
 
 type ClientBundleConfig = {
+	budgets: { loginJavaScript: { gzipBytes: number } }
 	expectedLazyModules: string[]
 	wasmAssetPatterns: string[]
 	workerAssetPatterns: string[]
@@ -24,6 +25,8 @@ type ObservedAsset = {
 }
 
 type SemanticAssets = {
+	gzipBytes: Map<string, number>
+	loginBudget: number
 	cloudRuntime: string
 	deviceDraftRepository: string
 	enrichmentPage: string
@@ -106,6 +109,10 @@ async function loadSemanticAssets(): Promise<SemanticAssets> {
 		.map((asset) => asset.file)
 
 	return {
+		gzipBytes: new Map(
+			report.metrics.map((asset) => [assetPath(asset.file), asset.gzipBytes])
+		),
+		loginBudget: config.budgets.loginJavaScript.gzipBytes,
 		cloudRuntime: assetPath(cloudRuntime.file),
 		deviceDraftRepository: assetPath(deviceDraftRepository.file),
 		enrichmentPage: assetPath(enrichmentPage.file),
@@ -214,6 +221,23 @@ describe('production client bundle loading', () => {
 		})
 
 		await page.waitForLoadState('networkidle')
+		const loginScripts = new Set(
+			observed
+				.map((asset) => asset.pathname)
+				.filter((path) => path.startsWith('/_nuxt/') && /\.m?js$/.test(path))
+		)
+		let loginBytes = 0
+		for (const path of loginScripts) {
+			const size = semanticAssets.gzipBytes.get(path)
+			if (size === undefined)
+				throw new Error(`Missing bundle metrics for ${path}`)
+			loginBytes += size
+		}
+		expect(loginBytes).toBeGreaterThan(0)
+		expect(
+			loginBytes,
+			`/login loaded ${loginScripts.size} scripts through network idle`
+		).toBeLessThanOrEqual(semanticAssets.loginBudget)
 		expectNotRequested(observed, semanticAssets.cloudRuntime)
 		expectNotRequested(observed, semanticAssets.deviceDraftRepository)
 		expectNotRequested(observed, semanticAssets.enrichmentPage)

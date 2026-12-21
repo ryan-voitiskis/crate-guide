@@ -42,19 +42,40 @@ async function navigate(path: string) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+	if (event.defaultPrevented || event.isComposing) return
+	const toggle =
+		(event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'k'
+	const search =
+		!open.value &&
+		event.key === '/' &&
+		!event.ctrlKey &&
+		!event.metaKey &&
+		!event.altKey &&
+		!isEditableTarget(event.target)
+
 	if (
-		(event.metaKey || event.ctrlKey) &&
-		event.key.toLocaleLowerCase() === 'k'
-	) {
+		!open.value &&
+		(toggle || search) &&
+		document.querySelector(
+			'[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
+		)
+	)
+		return
+
+	if (toggle) {
 		event.preventDefault()
 		if (open.value) closeCommand()
 		else showCommand()
 		return
 	}
 
-	if (!open.value && event.key === '/' && !isEditableTarget(event.target)) {
+	if (search) {
 		event.preventDefault()
-		showCommand()
+		const recordsSearch = document.querySelector<HTMLInputElement>(
+			'[data-records-search-input]'
+		)
+		if (recordsSearch) recordsSearch.focus()
+		else showCommand()
 		return
 	}
 
@@ -210,7 +231,7 @@ onUnmounted(() => document.removeEventListener('keydown', handleKeydown))
 					<kbd>↵</kbd>
 					Open
 				</span>
-				<span class="ml-auto">/ from anywhere</span>
+				<span class="ml-auto">⌘ K / Ctrl K</span>
 			</div>
 		</DialogContent>
 	</Dialog>

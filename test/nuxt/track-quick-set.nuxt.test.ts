@@ -1074,6 +1074,18 @@ describe('InspectorTrack quick set', () => {
 		expect(wrapper.text()).toContain('Edit track')
 	})
 
+	it('marks malformed keys as missing until a valid key is saved', async () => {
+		const track = createLiveTrack({ key: 12, mode: 1 })
+		const wrapper = await mountSuspended(InspectorTrack, {
+			props: { track, record: null, readOnly: true }
+		})
+		wrappers.add(wrapper)
+		expect(wrapper.text()).toContain('NO KEY')
+		await wrapper.setProps({ track: { ...track, key: 0 } })
+		expect(wrapper.text()).toContain('KEY SET')
+		expect(wrapper.text()).toContain('8B')
+	})
+
 	it('hides the panel when the inspector is read-only', async () => {
 		const wrapper = await mountSuspended(InspectorTrack, {
 			props: { track: createLiveTrack(), record: null, readOnly: true }

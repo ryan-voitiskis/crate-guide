@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import {
 	analyzeClientBundle,
-	applyDeferredClientAssetPrefetchPolicy,
 	assertClientBundleBudget,
 	formatClientBundleReport,
 	loadClientBundleReport
@@ -142,24 +141,6 @@ function expectLazyBoundary(report) {
 		isPrefetched: false
 	})
 }
-
-test('disables prefetch only for declared optional client assets', () => {
-	const policyManifest = {
-		entry: { file: 'entry-hash.js', prefetch: true },
-		lazy: { file: 'lazy-hash.js', prefetch: true },
-		worker: { file: 'analysis.worker-hash.js', prefetch: true },
-		wasm: { file: 'analysis-wasm.hash.js', prefetch: true },
-		unrelated: { file: 'useful-route-hash.js', prefetch: true }
-	}
-
-	applyDeferredClientAssetPrefetchPolicy(policyManifest, config)
-
-	assert.equal(policyManifest.lazy.prefetch, false)
-	assert.equal(policyManifest.worker.prefetch, false)
-	assert.equal(policyManifest.wasm.prefetch, false)
-	assert.equal(policyManifest.entry.prefetch, true)
-	assert.equal(policyManifest.unrelated.prefetch, true)
-})
 
 test('reports the offending semantic asset and byte dimension', () => {
 	const report = fixture()

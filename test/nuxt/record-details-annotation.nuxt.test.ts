@@ -223,6 +223,23 @@ describe('SectionRecordTracks annotation mode', () => {
 		expect(wrapper.text()).toContain('Add Track')
 	})
 
+	it('leaves modified keys alone while annotating', async () => {
+		const { wrapper } = await mountSection({})
+		await enterAnnotation(wrapper)
+		for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
+			const event = new KeyboardEvent('keydown', {
+				key: 'k',
+				[modifier]: true,
+				bubbles: true,
+				cancelable: true
+			})
+			tapButton(wrapper).dispatchEvent(event)
+			await settle()
+			expect(event.defaultPrevented).toBe(false)
+			expect(focusedId(wrapper)).toBe('track-a1')
+		}
+	})
+
 	it('enters annotation on the first track and walks with J, K and arrows, wrapping', async () => {
 		const { wrapper } = await mountSection({})
 		await enterAnnotation(wrapper)

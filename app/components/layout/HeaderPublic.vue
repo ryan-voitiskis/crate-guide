@@ -19,6 +19,7 @@ const primaryDestination = computed(() =>
 		class="bg-workbench-inset text-foreground border-border flex h-12 shrink-0 items-center border-b px-2 sm:px-3"
 	>
 		<NuxtLink
+			no-prefetch
 			to="/demo"
 			class="focus-visible:ring-ring flex min-w-0 items-center gap-2 rounded-sm focus-visible:ring-2 focus-visible:outline-none"
 			aria-label="Crate Guide demo"
@@ -51,7 +52,7 @@ const primaryDestination = computed(() =>
 				class="text-muted-foreground hover:text-foreground hover:bg-muted h-11 px-3 text-xs"
 				as-child
 			>
-				<NuxtLink :to="primaryDestination.to">
+				<NuxtLink no-prefetch :to="primaryDestination.to">
 					{{ primaryDestination.label }}
 				</NuxtLink>
 			</Button>

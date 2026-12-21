@@ -29,7 +29,7 @@ const artistSchema = z.object({
 			(val) => val === '' || (Number(val) >= 1 && Number(val) <= 999999999),
 			'Discogs ID must be between 1 and 999999999'
 		),
-	name: z.string().min(1, 'Artist name is required.').trim(),
+	name: z.string().trim().min(1, 'Artist name is required.'),
 	role: z.string().trim().optional()
 })
 

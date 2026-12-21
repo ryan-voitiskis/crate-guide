@@ -405,6 +405,20 @@ describe('pitchClassMap helpers', () => {
 		expect(getKeyColour(0, 0)).toBe(getMinorColour(0))
 	})
 
+	it.each([
+		[-1, 0],
+		[12, 1],
+		[0.5, 0],
+		[3, 2]
+	])(
+		'displays a placeholder without a colour for key %s, mode %s',
+		(key, mode) => {
+			expect(getFormattedKeyString(key, mode, 'key')).toBe('—')
+			expect(getFormattedKeyString(key, mode, 'camelot')).toBe('—')
+			expect(getKeyColour(key, mode)).toBe('')
+		}
+	)
+
 	it('getKeyColour returns major color for mode 1', () => {
 		expect(getKeyColour(0, 1)).toBe(getMajorColour(0))
 	})

@@ -354,6 +354,7 @@ describe('trackEditorSchema', () => {
 
 	it.each([
 		['title', '', 'Title is required'],
+		['title', '   ', 'Title is required'],
 		['position', 'side one', 'Position must be empty or like A1, B2, or A1-A2'],
 		['duration', '3:60', 'Duration must be empty or MM:SS format (e.g., 3:45)'],
 		['bpm', '301', 'BPM must be empty or a number between 30-300'],

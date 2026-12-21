@@ -4,6 +4,30 @@ Crate Guide measures the emitted Cloudflare Pages browser assets after
 `npm run build`. The gate follows Nuxt's semantic client manifest instead of
 depending on content hashes, and it excludes source maps.
 
+## 2026-12-21 baseline
+
+The default workbench layout now owns cloud startup and its dialogs. Public
+pages skip speculative downloads of the demo and workbench. On Node 26.15.0
+the production entry dropped from 236,530 to 150,544 gzip bytes. Limits
+include a 3% allowance, rounded up to the nearest byte.
+
+| Boundary                              | Raw bytes | Gzip bytes |                   CI limit |
+| ------------------------------------- | --------: | ---------: | -------------------------: |
+| Initial client JavaScript             |   472,870 |    150,544 | 487,057 raw / 155,061 gzip |
+| Largest ordinary lazy/shared chunk    |   125,064 |     36,276 |  128,816 raw / 37,365 gzip |
+| Login JavaScript through network idle |         — |    249,381 |               256,863 gzip |
+
+The login check runs in Chromium against the end-to-end build. It adds the
+level-9 gzip sizes of distinct successful JavaScript paths under `/_nuxt/`,
+including prefetches. This measures more than the production entry alone.
+Login went from 153 scripts and 536,946 gzip bytes to 44 and 249,381.
+
+For a local comparison, each navigation started on an idle login page in
+a fresh browser context. Median time from click to the workbench shell
+and two animation frames went from 149 to 145 ms for simulated sign-in and
+185 to 189 ms for the demo over three runs each. These timings exclude
+real network latency and serve only as a local reference.
+
 ## 2026-11-18 baseline
 
 The workbench import, manual-record, track-edit, crate and add-to-crate
@@ -62,8 +86,8 @@ dynamic modules and optional asset prefixes. The check fails if a named
 boundary disappears or moves into initial JavaScript, even when its generated
 hash changes. The lower initial-entry baseline also fails closed if the draft
 format boundary is accidentally hoisted back into the entry. The Nuxt manifest
-hook opts only declared optional assets out of browser prefetch; ordinary route
-and shared-chunk prefetch remains available.
+hook disables speculative asset prefetch while preserving entry preloads.
+NuxtLink can still prefetch individual destinations inside the workbench.
 
 The checker resolves both the previous Cloudflare
 `client.precomputed*.mjs` layout and Nuxt 4.5's
@@ -87,6 +111,7 @@ and WASM boundaries remain interaction-driven.
 ```bash
 npm run build
 npm run check:client-bundle-budget
+npm run test:e2e -- client-bundle-laziness.e2e.test.ts
 ```
 
 The report prints the initial closure, largest ordinary chunk, separately

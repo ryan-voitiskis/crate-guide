@@ -277,6 +277,32 @@ describe('scoreTrack', () => {
 		expect(scored.scoreBasis).toBe('tempo')
 	})
 
+	it.each([
+		[12, 0, 0, 0],
+		[0.25, 0, 0, 0],
+		[0, 2, 0, 0],
+		[0, 0, -1, 0],
+		[0, 0, 0, 2]
+	])(
+		'falls back to tempo for invalid keys %s/%s and %s/%s',
+		(key, mode, targetKey, targetMode) => {
+			const track = createTestTrack({ bpm: 120, key, mode })
+			expect(scoreTrack(track, 120, targetKey, targetMode, 8)).toMatchObject({
+				scoreBasis: 'tempo',
+				harmonyScore: null,
+				score: 1
+			})
+		}
+	)
+
+	it('keeps fractional pitch-adjusted targets across the octave boundary', () => {
+		const track = createTestTrack({ bpm: 120, key: 0, mode: 0 })
+		expect(scoreTrack(track, 120, 11.75, 0, 8)).toMatchObject({
+			scoreBasis: 'tempo-and-harmony',
+			harmonyScore: 0.75
+		})
+	})
+
 	it('marks compatibility unavailable when neither dimension can be scored', () => {
 		const track = createTestTrack({ bpm: null, key: null, mode: null })
 		const scored = scoreTrack(track, null, null, null, 8)

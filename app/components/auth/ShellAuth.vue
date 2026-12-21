@@ -53,6 +53,7 @@ const titleChars = computed(() => {
 					class="bg-workbench-inset hidden flex-col border border-r-0 p-6 lg:flex"
 				>
 					<NuxtLink
+						no-prefetch
 						:to="logoTo"
 						class="focus-visible:ring-ring block aspect-square w-full rounded-full focus-visible:ring-2 focus-visible:outline-none"
 						aria-label="Crate Guide demo"
@@ -75,7 +76,7 @@ const titleChars = computed(() => {
 					</div>
 
 					<Button variant="outline" size="sm" class="mt-auto" as-child>
-						<NuxtLink to="/demo">Open read-only demo</NuxtLink>
+						<NuxtLink no-prefetch to="/demo">Open read-only demo</NuxtLink>
 					</Button>
 				</aside>
 

@@ -39,8 +39,6 @@ async function handleFirstRunChecklistDismiss() {
 	sessionContent.value?.focus()
 }
 
-watchEffect(() => session.setTrackSource(tracks.tracks))
-
 onMounted(loadSavedSets)
 watch(() => runtime.descriptor.value.id, loadSavedSets)
 </script>
